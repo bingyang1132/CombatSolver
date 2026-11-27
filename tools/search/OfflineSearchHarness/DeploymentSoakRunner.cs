@@ -84,6 +84,35 @@ internal sealed class PlanDrivenCardSelector(IReadOnlyList<PlanCardChoice> plans
         throw Fail(error ?? "计划选牌解析失败。");
     }
 
+    /// <summary>
+    /// 动作执行完以后还有没被游戏请求的计划（带牌的）就返回说明，否则 null。
+    /// 游戏里 NativeChoiceRuntime 遇到这种情况会直接报错，这里照样算一次选牌失配，
+    /// 不然「计划选了 3 张、游戏只要了 1 次」这种问题只会在下回合变成看不懂的状态不一致。
+    /// </summary>
+    public string? DescribeUnconsumed()
+    {
+        int i = _planIndex;
+        while (i < _plans.Count && _plans[i].Cards.Count == 0)
+            i++;
+        if (i >= _plans.Count)
+            return null;
+        PlanCardChoice next = _plans[i];
+        // 原版选牌在「候选数 ≤ 最少要选的数」时不调选牌器、直接全选，这里看不到，所以没被请求的计划不一定是错。
+        // 只在两种情况下算错：同一个来源、同一时机的选择游戏已经问过一次（一次选择被拆成了几条计划），
+        // 或者这种选择有候选时游戏一定会问（可选的多选、观者预见）。
+        bool splitPrompt = false;
+        for (int k = 0; k < _planIndex && !splitPrompt; k++)
+        {
+            splitPrompt = string.Equals(_plans[k].SourceId, next.SourceId, StringComparison.Ordinal)
+                && _plans[k].Timing == next.Timing
+                && _plans[k].SourcePile == next.SourcePile;
+        }
+        if (!splitPrompt && !IsAlwaysManualWhenNonEmpty(next))
+            return null;
+        return $"还有 {_plans.Count - i} 个计划选牌没有被游戏请求（已用 {_planIndex}/{_plans.Count}）；" +
+            $"下一个={next.SourceId}/{next.Effect} cards=[{string.Join(",", next.Cards.Select(static c => $"{c.CardId}+{c.UpgradeLevel}#opt{c.OptionOccurrence}"))}]";
+    }
+
     public CardRewardSelection GetSelectedCardReward(
         IReadOnlyList<CardCreationResult> options,
         IReadOnlyList<CardRewardAlternative> alternatives)
@@ -104,7 +133,7 @@ internal sealed class PlanDrivenCardSelector(IReadOnlyList<PlanCardChoice> plans
             return false;
 
         // 可选选牌（MinSelect == 0，RequireManualConfirmation == true）在有候选时永不隐式自动选择。
-        if (IsAlwaysManualWhenNonEmpty(skippedPlan.SourceId))
+        if (IsAlwaysManualWhenNonEmpty(skippedPlan))
             return false;
 
         // 来源牌堆不同（如 Draw 的 FOREGONE_CONCLUSION_POWER 与 Hand 的 TYRANNY_POWER）说明不依赖当前 optList。
@@ -114,6 +143,13 @@ internal sealed class PlanDrivenCardSelector(IReadOnlyList<PlanCardChoice> plans
         // 同牌堆场景下，只有当前 optList 无法满足 skippedPlan 时才允许作为已被前序隐式消费的前缀跳过。
         return !TryResolvePlan(skippedPlan, optList, minSelect, maxSelect, out _, out _);
     }
+
+    private static bool IsAlwaysManualWhenNonEmpty(PlanCardChoice plan)
+        => IsWatcherScryPlan(plan) || IsAlwaysManualWhenNonEmpty(plan.SourceId);
+
+    /// <summary>观者预见：从抽牌堆顶「丢弃」，原版没有这种组合。选 0..n 张，有候选时游戏一定会问。</summary>
+    private static bool IsWatcherScryPlan(PlanCardChoice plan)
+        => plan.SourcePile == PileType.Draw && plan.Effect == PlanChoiceEffect.Discard;
 
     private static bool IsAlwaysManualWhenNonEmpty(string sourceId)
         => sourceId is
@@ -727,6 +763,17 @@ internal static class DeploymentSoakRunner
                         _ = RealCombatDriver.RunRealCombatAction(
                             loop, combat, liveAction, externalErrorProbe: () => actionSelector.LastError);
                     }
+                    if (actionSelector.DescribeUnconsumed() is { } leftover)
+                    {
+                        if (traceFight)
+                            Console.WriteLine($"[trace-CHOICE-LEFTOVER T{planTurn} action#{actionIdx}] {leftover}");
+                        choiceMismatchCount++;
+                        replanSamples.Add(new SoakReplanSample(fightIndex, tag, planTurn, "ChoicePlanLeftover",
+                            $"action#{actionIdx} {(action.Kind == PlanActionKind.UsePotion ? action.PotionId : action.CardId)}: {leftover}"));
+                        activePlan = null;
+                        deploymentDrifted = true;
+                        break;
+                    }
                 }
 
                 if (deploymentDrifted)
@@ -763,6 +810,15 @@ internal static class DeploymentSoakRunner
                     {
                         _ = RealCombatDriver.RunRealCombatAction(
                             loop, combat, RealCombatAction.EndTurn(), externalErrorProbe: () => endTurnSelector.LastError);
+                    }
+                    if (endTurnSelector.DescribeUnconsumed() is { } endLeftover)
+                    {
+                        if (traceFight)
+                            Console.WriteLine($"[trace-CHOICE-LEFTOVER T{planTurn} end_turn] {endLeftover}");
+                        choiceMismatchCount++;
+                        replanSamples.Add(new SoakReplanSample(fightIndex, tag, planTurn, "ChoicePlanLeftover",
+                            $"end_turn: {endLeftover}"));
+                        activePlan = null;
                     }
                 }
             }

@@ -725,6 +725,36 @@ internal static class HotPlanMaterializer
         }
     }
 
+    /// <summary>
+    /// 离线差分用：把一个动作的内核选择序列按部署时喂给游戏的顺序导出成计划选牌
+    /// （先是动作里的选择，再是回合结束 / 敌方回合 / 下回合开始的选择；EndTurn 全部按原顺序），
+    /// 跟 <see cref="BuildPlanAction"/> 加 <c>GetActionChoicesInExecutionOrder</c> 的结果一致。
+    /// 这样差分走的选牌路径就是游戏里真正用的那条，导出这一步出错也能被差分抓到。
+    /// </summary>
+    internal static List<PlanCardChoice> MaterializeChoicesForDeployment(
+        in CombatHotState stateBefore,
+        HotColdSidecar? coldBefore,
+        HotRules rules,
+        SolverDisplayNames displayNames,
+        HotAction action,
+        ReadOnlySpan<HotChoiceSelection> choices)
+    {
+        if (choices.Length == 0)
+            return [];
+        List<PlanCardChoice> all = MaterializeChoicesForAction(
+            in stateBefore, coldBefore, rules, displayNames, action, choices, timingOverride: null);
+        if (action.Kind == HotActionKind.EndTurn)
+            return all;
+        List<PlanCardChoice> ordered = new(all.Count);
+        foreach (PlanCardChoice c in all)
+            if (c.Timing == PlanChoiceTiming.Action)
+                ordered.Add(c);
+        foreach (PlanCardChoice c in all)
+            if (c.Timing != PlanChoiceTiming.Action)
+                ordered.Add(c);
+        return ordered;
+    }
+
     private static List<PlanCardChoice> MaterializeChoicesForAction(
         in CombatHotState stateBefore,
         HotColdSidecar? coldBefore,
@@ -1028,6 +1058,22 @@ internal static class HotPlanMaterializer
         ref bool seenTurn1Toolbox)
     {
         bool isOptional = probeScratch.NeedsChoice && probeScratch.PendingChoiceMin == 0;
+
+        // 0. Watcher fork：观者预见。游戏里是一次 FromSimpleGrid(顶部 n 张, 0..n)，内核逐张选，
+        //    这里把整组并成一次选择，否则部署时只会丢掉第一张（剩下的计划没人请求）。
+        if ((probeScratch.PendingChoiceGroupFlags & HotChoiceGroupFlags.WatcherScry) != 0)
+        {
+            int topCount = HotCombatEngine.GetPendingFilteredChoiceUids().Length;
+            return new ChoicePromptMeta(
+                SourceId: HotWatcher.ResolveScryChoiceSourceId(in probeState, rules, sourceCardDefId, timing == PlanChoiceTiming.PlayerTurnStart),
+                Effect: PlanChoiceEffect.Discard,
+                MaxSelect: Math.Max(1, topCount),
+                IsOptional: true,
+                IsTouchOfInsanity: false,
+                IsChoicesParadox: false,
+                KiChantTopLimit: 0,
+                ConsumesTurnStartHandQueue: false);
+        }
 
         // 1. Card-sourced choice (sourceCardDefId > 0)
         if (sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length)

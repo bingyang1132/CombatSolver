@@ -19,6 +19,11 @@ internal enum HotChoiceGroupFlags : byte
     Unordered = 1 << 0,
     Optional = 1 << 1,
     MultiPick = 1 << 2,
+    /// <summary>
+    /// Watcher fork：观者的预见。游戏里是一次 FromSimpleGrid（0..顶部张数），内核拆成逐张选；
+    /// 计划导出（HotPlanMaterializer）靠这一位把整组合并成一次选择。
+    /// </summary>
+    WatcherScry = 1 << 3,
 }
 
 internal readonly record struct HotChoiceSelection(

@@ -54,6 +54,8 @@ internal sealed record FuzzFailureArtifact
     public string? ExceptionStack { get; init; }
     public required FuzzScenarioSpec Scenario { get; init; }
     public RecordedFuzzAction[] Steps { get; init; } = [];
+    /// <summary>Watcher fork：录下来的时候选牌是不是走部署路径（--choices plan）。旧录像没有这一项。</summary>
+    public bool? ChoicesViaPlan { get; init; }
 }
 
 /// <summary>

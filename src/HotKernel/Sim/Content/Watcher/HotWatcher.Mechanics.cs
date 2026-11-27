@@ -332,7 +332,8 @@ internal static partial class HotWatcher
         Span<ushort> picked = stackalloc ushort[topCount];
         Span<ushort> allowed = stackalloc ushort[topCount];
         int pickedCount = 0;
-        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
+        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick
+            | HotChoiceGroupFlags.WatcherScry);
         while (pickedCount < topCount)
         {
             int allowedCount = 0;
@@ -366,6 +367,26 @@ internal static partial class HotWatcher
         if (rules.GetCardDefId(HotCustomCardId.WatcherWeave) != 0 && s.DiscardCount > 0)
             ReturnAllFromDiscardToHand(ref s, rules, HotCustomCardId.WatcherWeave);
         return !scratch.NeedsChoice;
+    }
+
+    /// <summary>
+    /// 计划里预见那一次选择的来源 ID（只用于显示和日志，部署选牌不按它匹配）：
+    /// 牌打出的就是那张牌；回合开始的是先见；别的（洗牌后美琅脂）是美琅脂。
+    /// </summary>
+    internal static string ResolveScryChoiceSourceId(in CombatHotState s, HotRules rules, ushort sourceCardDefId, bool turnStart)
+    {
+        if (sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length)
+            return rules.Cards[sourceCardDefId].Entry;
+        if (turnStart)
+        {
+            ushort fp = rules.GetPowerDefId(HotPowerId.WatcherForesightPower);
+            if (fp > 0 && fp < rules.Powers.Length)
+                return rules.Powers[fp].Entry;
+        }
+        ushort melange = rules.GetRelicDefId(HotRelicId.WatcherMelange);
+        if (melange > 0 && melange < rules.Relics.Length)
+            return rules.Relics[melange].Entry;
+        return "SCRY";
     }
 
     /// <summary><c>CardPileCmd.ShuffleIfNecessary</c>：抽牌堆空且弃牌堆不空时洗牌，并触发 AfterShuffle（美琅脂会在这里再预见 3）。</summary>

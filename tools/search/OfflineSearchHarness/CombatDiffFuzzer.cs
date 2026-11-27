@@ -250,6 +250,9 @@ internal sealed class LockstepCardSelector(
 /// </summary>
 internal static class CombatDiffFuzzer
 {
+    /// <summary>选牌走部署路径（HotPlanMaterializer → PlanDrivenCardSelector）还是逐窗口喂。见 --choices。</summary>
+    private static bool s_choicesViaPlan;
+
     private sealed class BucketRecord
     {
         public required string BucketKey { get; init; }
@@ -328,6 +331,7 @@ internal static class CombatDiffFuzzer
         string repoRoot = ResolveRepoRoot();
         string dumpDir = Path.Combine(repoRoot, ".local", "fuzz-failures");
         List<string> focus = [];
+        string? choicesMode = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -344,16 +348,22 @@ internal static class CombatDiffFuzzer
                 case "--dump-dir": dumpDir = Path.GetFullPath(NextVal()); break;
                 // Watcher fork：每场都塞进这些内容（逗号分隔的模型 ID），只对 watcher / watcher-pure 阶段有效。
                 case "--focus": focus.AddRange(NextVal().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
+                // Watcher fork：选牌怎么喂给实机。plan = 走部署路径（观者阶段默认）；lockstep = 原来的逐窗口喂（原版阶段默认）。
+                case "--choices": choicesMode = NextVal().ToLowerInvariant(); break;
                 default: throw new ArgumentException($"--fuzz-combat 未知选项：{key}");
             }
         }
         if (phase is not ("all" or "sweep" or "synergy" or "high-risk" or "watcher" or "watcher-pure"))
             throw new ArgumentException("--phase 只支持 all|sweep|synergy|high-risk|watcher|watcher-pure。");
+        choicesMode ??= phase is "watcher" or "watcher-pure" ? "plan" : "lockstep";
+        if (choicesMode is not ("plan" or "lockstep"))
+            throw new ArgumentException("--choices 只支持 plan|lockstep。");
+        s_choicesViaPlan = choicesMode == "plan";
 
         Directory.CreateDirectory(dumpDir);
 
         Stopwatch sw = Stopwatch.StartNew();
-        Console.WriteLine($"=== --fuzz-combat (fights={fights}, seed={seed}, phase={phase}, maxTurns={maxTurns}, dumpDir={dumpDir}) ===");
+        Console.WriteLine($"=== --fuzz-combat (fights={fights}, seed={seed}, phase={phase}, maxTurns={maxTurns}, choices={choicesMode}, dumpDir={dumpDir}) ===");
 
         HarnessLog.TraceInit = false;
         HarnessLog.VerboseGameLog = false;
@@ -499,6 +509,8 @@ internal static class CombatDiffFuzzer
         Console.WriteLine($"Original diff:   {artifact.FirstDiffLine}");
         Console.WriteLine($"Scenario:        {artifact.Scenario.Tag} ({artifact.Scenario.Setup.CharacterId} vs {artifact.Scenario.Setup.EncounterId}, mode={artifact.Scenario.Setup.GameMode}, seed={artifact.Scenario.Setup.Seed})");
         Console.WriteLine($"Recorded steps:  {artifact.Steps.Length}");
+        s_choicesViaPlan = artifact.ChoicesViaPlan ?? artifact.Scenario.Tag.StartsWith("watcher", StringComparison.Ordinal);
+        Console.WriteLine($"Choices:         {(s_choicesViaPlan ? "plan" : "lockstep")}");
 
         HarnessLog.TraceInit = false;
         HarnessLog.VerboseGameLog = false;
@@ -605,6 +617,7 @@ internal static class CombatDiffFuzzer
                 HotAction chosen;
                 RecordedFuzzChoice[] chosenSpecs;
                 bool[] autoSkippableChoices;
+                HotChoiceSelection[] rawSelections;
                 CombatHotState nextHot;
                 HotColdSidecar? nextCold;
                 string entityId;
@@ -615,7 +628,7 @@ internal static class CombatDiffFuzzer
                     chosen = new HotAction(rec.Kind, (byte)rec.SlotOrHandIdx, (sbyte)rec.TargetEnemySlot);
                     entityId = rec.EntityId;
                     ResolveReplayChoices(in hot, hotCold, rules, scratch, chosen, rec.Choices, choiceOptBuf,
-                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices);
+                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices, out rawSelections);
                 }
                 else
                 {
@@ -623,7 +636,7 @@ internal static class CombatDiffFuzzer
                         in hot, rules, legalBuf.AsSpan(0, legalCount), actionsThisTurn, coverage, rng);
                     ResolveRandomChoices(
                         in hot, hotCold, rules, scratch, ref chosen, choiceOptBuf, coverage, rng,
-                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices);
+                        out nextHot, out nextCold, out chosenSpecs, out autoSkippableChoices, out rawSelections);
                     entityId = DescribeActionEntity(in hot, rules, chosen);
                 }
 
@@ -649,11 +662,31 @@ internal static class CombatDiffFuzzer
 
                 // 同步在实机 sts2.dll 上执行同一个动作与相同选牌
                 HotCombatOutcome liveOutcome;
-                LockstepCardSelector lockstepSelector = new(chosenSpecs, autoSkippableChoices);
-                using (RunManager.Instance.CardSelectorStack.PushSelector(player, lockstepSelector))
+                if (s_choicesViaPlan)
                 {
-                    liveOutcome = RealCombatDriver.RunRealCombatAction(
-                        loop, combat, liveAction, externalErrorProbe: () => lockstepSelector.LastError);
+                    // 选牌走部署路径：内核选择 → HotPlanMaterializer 导出的计划 → 部署用的选牌器。
+                    // 导出把一次选择拆错 / 合错、选项序号算错，都会在这里变成差分或「计划没被请求」。
+                    List<PlanCardChoice> planChoices = rawSelections.Length == 0
+                        ? []
+                        : HotPlanMaterializer.MaterializeChoicesForDeployment(
+                            in hot, hotCold, rules, SolverDisplayNames.Capture(combat), chosen, rawSelections);
+                    PlanDrivenCardSelector planSelector = new(planChoices);
+                    using (RunManager.Instance.CardSelectorStack.PushSelector(player, planSelector))
+                    {
+                        liveOutcome = RealCombatDriver.RunRealCombatAction(
+                            loop, combat, liveAction, externalErrorProbe: () => planSelector.LastError);
+                    }
+                    if (planSelector.DescribeUnconsumed() is { } leftover)
+                        throw new NativeChoicePlanMismatchException($"ChoicePlanLeftover: {leftover}");
+                }
+                else
+                {
+                    LockstepCardSelector lockstepSelector = new(chosenSpecs, autoSkippableChoices);
+                    using (RunManager.Instance.CardSelectorStack.PushSelector(player, lockstepSelector))
+                    {
+                        liveOutcome = RealCombatDriver.RunRealCombatAction(
+                            loop, combat, liveAction, externalErrorProbe: () => lockstepSelector.LastError);
+                    }
                 }
 
                 hot = nextHot;
@@ -850,7 +883,8 @@ internal static class CombatDiffFuzzer
         out CombatHotState nextHot,
         out HotColdSidecar? nextCold,
         out RecordedFuzzChoice[] recordedChoices,
-        out bool[] autoSkippableChoices)
+        out bool[] autoSkippableChoices,
+        out HotChoiceSelection[] rawSelections)
     {
         List<HotChoiceSelection> selections = [];
         List<RecordedFuzzChoice> specs = [];
@@ -877,6 +911,7 @@ internal static class CombatDiffFuzzer
                 nextCold = probeCold;
                 recordedChoices = specs.ToArray();
                 autoSkippableChoices = BuildAutoSkippableFlags(specs, windowMetas);
+                rawSelections = selections.ToArray();
                 return;
             }
 
@@ -966,7 +1001,8 @@ internal static class CombatDiffFuzzer
         out CombatHotState nextHot,
         out HotColdSidecar? nextCold,
         out RecordedFuzzChoice[] usedChoices,
-        out bool[] autoSkippableChoices)
+        out bool[] autoSkippableChoices,
+        out HotChoiceSelection[] rawSelections)
     {
         List<HotChoiceSelection> selections = [];
         List<RecordedFuzzChoice> usedSpecs = new(recordedChoices.Length);
@@ -990,6 +1026,7 @@ internal static class CombatDiffFuzzer
                 nextCold = probeCold;
                 usedChoices = usedSpecs.ToArray();
                 autoSkippableChoices = BuildAutoSkippableFlags(usedSpecs, windowMetas);
+                rawSelections = selections.ToArray();
                 return;
             }
 
@@ -1400,6 +1437,7 @@ internal static class CombatDiffFuzzer
             ExceptionStack = ex?.StackTrace,
             Scenario = spec,
             Steps = steps.ToArray(),
+            ChoicesViaPlan = s_choicesViaPlan,
         };
         File.WriteAllText(path, JsonSerializer.Serialize(artifact, FuzzScenarioGenerator.JsonOptions));
     }
