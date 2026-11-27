@@ -350,6 +350,7 @@ internal static class HotPowerCatalog
         arr[(int)HotPowerId.WuppysLoyaltyPower] = new(HotPowerId.WuppysLoyaltyPower, "WUPPYS_LOYALTY_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.BeforeDamageReceived | HotHookMask.AfterDeath, false, false, false, 0);
         arr[(int)HotPowerId.YahPower] = new(HotPowerId.YahPower, "YAH_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.BeforeAttack | HotHookMask.BeforeSideTurnStart, false, false, false, 20);
         arr[(int)HotPowerId.YouAreMinePower] = new(HotPowerId.YouAreMinePower, "YOU_ARE_MINE_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Single, HotHookMask.AfterSideTurnStart, false, false, false, 0);
+        HotWatcher.AddPowers(arr);
         return arr;
     }
 }

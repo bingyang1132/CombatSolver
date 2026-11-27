@@ -89,8 +89,19 @@ internal static partial class VanillaRootGate
         Type type = model.GetType();
         if (type.Assembly == VanillaAssembly)
             return;
+        // Watcher fork：核对过的观者版本里已经实现的内容放行，其余照样拒绝。
+        if (WatcherAdmission.IsAdmitted(model))
+            return;
 
         string asmName = type.Assembly.GetName().Name ?? "unknown";
+        if (string.Equals(asmName, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal))
+        {
+            throw new IncompatibleGameplayModException(
+                modId: asmName,
+                modName: asmName,
+                subject: WatcherAdmission.DescribeRejection(model),
+                scope: scope);
+        }
         throw new IncompatibleGameplayModException(
             modId: asmName,
             modName: asmName,

@@ -762,6 +762,7 @@ internal static class HotCardCatalog
         arr[(int)HotCustomCardId.Yah] = new(HotCustomCardId.Yah, "YAH", HotCardDomain.Fool, HotCalcVarKind.None, HotHookMask.None, true, false, false, 20);
         arr[(int)HotCustomCardId.Yoga] = new(HotCustomCardId.Yoga, "YOGA", HotCardDomain.Fool, HotCalcVarKind.None, HotHookMask.None, false, false, false, 0);
         arr[(int)HotCustomCardId.Zap] = new(HotCustomCardId.Zap, "ZAP", HotCardDomain.Defect, HotCalcVarKind.None, HotHookMask.None, true, false, false, 0);
+        HotWatcher.AddCards(arr);
         return arr;
     }
 
@@ -776,6 +777,11 @@ internal static class HotCardCatalog
     {
         opStart = ops.Count;
         customCardId = HotCustomCardId.None;
+        if (HotWatcher.TryCompileCardBytecode(cardId, ensurePowerDefId, ops, out customCardId))
+        {
+            opCount = (byte)(ops.Count - opStart);
+            return;
+        }
         switch (cardId)
         {
             case HotCustomCardId.Accelerant:

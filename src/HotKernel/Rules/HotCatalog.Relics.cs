@@ -362,6 +362,7 @@ internal static class HotRelicCatalog
         arr[(int)HotRelicId.WongosMysteryTicket] = new(HotRelicId.WongosMysteryTicket, "WONGOS_MYSTERY_TICKET", HotHookMask.AfterCombatEnd, false, false, false, false);
         arr[(int)HotRelicId.Wuppy] = new(HotRelicId.Wuppy, "WUPPY", HotHookMask.BeforeSideTurnStart | HotHookMask.AfterHpLost, true, false, false, false);
         arr[(int)HotRelicId.YummyCookie] = new(HotRelicId.YummyCookie, "YUMMY_COOKIE", HotHookMask.None, false, false, false, false);
+        HotWatcher.AddRelics(arr);
         return arr;
     }
 }

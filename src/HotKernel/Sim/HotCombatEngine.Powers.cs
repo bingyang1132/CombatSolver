@@ -497,6 +497,11 @@ internal static partial class HotCombatEngine
             if (HotRegentNecro.TryDispatchPowerHook(ref s, ref cold, rules, scratch, hook, powerIdx, ref args))
                 return;
         }
+        else if (def.Domain == HotPowerDomain.Watcher)
+        {
+            if (HotWatcher.TryDispatchPowerHook(ref s, ref cold, rules, scratch, hook, powerIdx, ref args))
+                return;
+        }
         else if (def.Domain == HotPowerDomain.Fool
             || def.PowerId is HotPowerId.FlankingPower
                 or HotPowerId.AeonglassDominionPower

@@ -17,6 +17,8 @@ internal enum HotCardDomain : byte
     Event = 11,
     Quest = 12,
     Token = 13,
+    // 观者（Boninall 的第三方角色 mod）。Watcher fork 专用，见 Content/HotWatcher.cs。
+    Watcher = 14,
 }
 
 internal enum HotPowerDomain : byte
@@ -30,6 +32,7 @@ internal enum HotPowerDomain : byte
     Fool = 6,
     Enemy = 7,
     Relic = 8,
+    Watcher = 9,
 }
 
 internal enum HotOrbId : byte
@@ -891,7 +894,13 @@ internal enum HotCustomCardId : ushort
     TheWorld = 856,
     WasteAway = 857,
     WheelOfFortune = 858,
-    Count = 859,
+    // ---- Watcher (fork) ----
+    WatcherStrike = 859,
+    WatcherDefend = 860,
+    WatcherEruption = 861,
+    WatcherVigilance = 862,
+    WatcherMiracle = 863,
+    Count = 864,
 }
 
 internal enum HotPowerId : ushort
@@ -1200,7 +1209,11 @@ internal enum HotPowerId : ushort
     WuppysLoyaltyPower = 301,
     YahPower = 302,
     YouAreMinePower = 303,
-    Count = 304,
+    // ---- Watcher (fork) ----
+    WatcherCalm = 304,
+    WatcherWrath = 305,
+    WatcherDivinity = 306,
+    Count = 307,
 }
 
 internal enum HotRelicId : ushort
@@ -1522,7 +1535,9 @@ internal enum HotRelicId : ushort
     WongosMysteryTicket = 314,
     Wuppy = 315,
     YummyCookie = 316,
-    Count = 317,
+    // ---- Watcher (fork) ----
+    WatcherPureWater = 317,
+    Count = 318,
 }
 
 internal enum HotCustomPotionId : ushort

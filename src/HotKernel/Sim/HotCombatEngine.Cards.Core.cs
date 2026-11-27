@@ -495,6 +495,11 @@ internal static partial class HotCombatEngine
             HotRegentNecro.TryExecuteCustomCard(ref s, ref cold, rules, scratch, playedCard.CardDefId, ref s.Cards[livePlayIdx], targetEnemySlot, out _);
             return;
         }
+        if (def.Domain == HotCardDomain.Watcher)
+        {
+            HotWatcher.TryExecuteCustomCard(ref s, ref cold, rules, scratch, playedCard.CardDefId, ref s.Cards[livePlayIdx], targetEnemySlot);
+            return;
+        }
         if (def.Domain is HotCardDomain.Fool or HotCardDomain.Tarot)
         {
             HotFoolTarot.TryExecuteCustomCard(ref s, ref cold, rules, scratch, playedCard.CardDefId, ref s.Cards[livePlayIdx], targetEnemySlot, out _);
