@@ -36,6 +36,9 @@ internal static class WatcherAdmission
     /// 内核里会从「本角色卡池」（观者局里就是观者卡池）随机生成或变化牌的原版内容。
     /// 逐个对照内核里读 <c>UnlockedCharacterCardPool</c> / <c>CombatCharacter*Pool</c> /
     /// <c>GetUnlockedTransformPool</c> 的地方列出来；以后上游加了新的读取点，这里也要补。
+    /// 还要算「间接」的：无色牌池里有 DISCOVERY / ALCHEMIZE，其他角色牌池里有 INFERNAL_BLADE / WHITE_NOISE 之类，
+    /// 塔罗池里有 THE_LOVERS，所以从这几个池子随机拿牌的内容也一起拒绝（读 <c>CombatColorlessPool</c> /
+    /// <c>UnlockedColorlessCardPool</c> / <c>OtherCharacterCardPool</c> / <c>TarotCardPool</c> 的地方）。
     /// 只有观者卡池全部实现（<see cref="HotWatcher.CardPoolComplete"/>）以后才放开。
     /// </summary>
     public static readonly FrozenSet<string> CharacterPoolGeneratorEntries = BuildGeneratorEntries();
@@ -49,6 +52,9 @@ internal static class WatcherAdmission
             HotCustomCardId.Stoke, HotCustomCardId.WhiteNoise, HotCustomCardId.Discovery,
             HotCustomCardId.Abundance, HotCustomCardId.Distraction, HotCustomCardId.MadScience,
             HotCustomCardId.Metamorphosis, HotCustomCardId.Jackpot,
+            // 间接：从无色 / 其他角色 / 塔罗池随机拿牌（池里有上面这些生成牌）。
+            HotCustomCardId.TheHierophant, HotCustomCardId.MythicForm, HotCustomCardId.ForbiddenGrimoire,
+            HotCustomCardId.Splash, HotCustomCardId.JackOfAllTrades, HotCustomCardId.SpectrumShift,
             // 随机生成药水：药水池里有 ATTACK_POTION / SKILL_POTION / POWER_POTION（它们会从观者卡池拿牌），还有没实现的观者药水。
             HotCustomCardId.Alchemize,
             // 这几张牌施加下面那几个会生成牌的 Power。
@@ -62,6 +68,7 @@ internal static class WatcherAdmission
         {
             HotPowerId.CalamityPower, HotPowerId.CreativeAiPower, HotPowerId.HelloWorldPower,
             HotPowerId.CallOfTheVoidPower, HotPowerId.EntropyPower,
+            HotPowerId.MythicFormPower, HotPowerId.ForbiddenGrimoirePower, HotPowerId.SpectrumShiftPower,
         })
         {
             set.Add(HotPowerCatalog.Get(id).Entry);
@@ -69,7 +76,7 @@ internal static class WatcherAdmission
         foreach (HotRelicId id in new[]
         {
             HotRelicId.Ocarina, HotRelicId.BigHat, HotRelicId.ChoicesParadox, HotRelicId.Crossbow,
-            HotRelicId.VexingPuzzlebox,
+            HotRelicId.VexingPuzzlebox, HotRelicId.Toolbox, HotRelicId.OrangeDough,
         })
         {
             set.Add(HotRelicCatalog.Get(id).Entry);
@@ -78,7 +85,7 @@ internal static class WatcherAdmission
         {
             HotCustomPotionId.AttackPotion, HotCustomPotionId.SkillPotion, HotCustomPotionId.PowerPotion,
             HotCustomPotionId.BottledSong, HotCustomPotionId.OrobicAcid,
-            HotCustomPotionId.EntropicBrew,
+            HotCustomPotionId.EntropicBrew, HotCustomPotionId.ColorlessPotion, HotCustomPotionId.CosmicConcoction,
         })
         {
             set.Add(HotPotionCatalog.Get(id).Entry);
