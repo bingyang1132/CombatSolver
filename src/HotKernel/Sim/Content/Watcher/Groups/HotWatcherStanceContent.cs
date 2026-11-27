@@ -25,6 +25,7 @@ internal static class HotWatcherStanceContent
         "WATCHER_LIKE_WATER", "LIKE_WATER_POWER", "WATCHER_CATACLYSM",
         "TEARDROP_LOCKET", "VIOLET_LOTUS", "AMBROSIA",
         "STANCE_POTION", "WATCHER_STANCE_POTION_CALM_CHOICE", "WATCHER_STANCE_POTION_WRATH_CHOICE",
+        "WATCHER_SERENITY", "RESTFUL_POWER",
         "WATCHER_BLASPHEMY", "END_TURN_DEATH_POWER", "WATCHER_SIMMERING_FURY", "SIMMERING_FURY_POWER",
     ];
 
@@ -67,6 +68,12 @@ internal static class HotWatcherStanceContent
 
         cat.Potion(HotCustomPotionId.WatcherAmbrosia);
         cat.Potion(HotCustomPotionId.WatcherStancePotion);
+
+        cat.Card(HotCustomCardId.WatcherSerenity);
+        // RestfulPower：Single。ModifyDamageMultiplicative（受到的伤害，平静里 −25% 下取整、最少 1，按当时的伤害算）；
+        // AfterPlayerTurnStartEarly：移除。
+        cat.Power(HotPowerId.WatcherRestfulPower, PowerType.Buff, PowerStackType.Single,
+            HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterPlayerTurnStartEarly, setupWeight: 4);
         cat.Card(HotCustomCardId.WatcherStancePotionCalmChoice);
         cat.Card(HotCustomCardId.WatcherStancePotionWrathChoice);
     }
@@ -194,6 +201,23 @@ internal static class HotWatcherStanceContent
                 HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherSimmeringFuryPower, play.Var("MagicNumber"));
                 return true;
 
+            case HotCustomCardId.WatcherSerenity:
+            {
+                // WatcherSerenity.OnPlay：格挡 → SetAmount<RestfulPower>(25)（已有就把层数改成 25，没有就施加 25）→ 进入平静。
+                HotWatcherCards.CardBlock(ref s, ref cold, rules, scratch, in play, play.Block);
+                if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s))
+                    return true;
+                ushort restfulDefId = rules.GetPowerDefId(HotPowerId.WatcherRestfulPower);
+                int existing = HotCombatEngine.FindPowerIndex(in s, 0, restfulDefId);
+                if (existing >= 0)
+                    HotCombatEngine.SetPowerAmount(ref s, rules, 0, restfulDefId, 25);
+                else
+                    HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherRestfulPower, 25);
+                if (!scratch.NeedsChoice)
+                    HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherCalm);
+                return true;
+            }
+
             default:
                 return false;
         }
@@ -206,6 +230,25 @@ internal static class HotWatcherStanceContent
     {
         switch (powerId)
         {
+            case HotPowerId.WatcherRestfulPower:
+                if (hook == HotHookMask.ModifyDamageMultiplicative)
+                {
+                    // 原版 num *= 系数：先把已经乘过的部分折进当时的伤害，再按它算系数（见 HotHookArgs.RunningDamage）。
+                    decimal running = args.RunningDamage * args.DecimalMultiplier;
+                    decimal factor = HotWatcher.RestfulFactor(in s, rules, powerIdx, args.ActorSlot, args.TargetSlot, running);
+                    if (factor != 1m)
+                    {
+                        args.RunningDamage = running * factor;
+                        args.DecimalMultiplier = 1m;
+                    }
+                }
+                else if (hook == HotHookMask.AfterPlayerTurnStartEarly && s.Powers[powerIdx].OwnerSlot == 0)
+                {
+                    HotCombatEngine.RemovePowerAt(ref s, powerIdx);
+                    s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+                }
+                return true;
+
             case HotPowerId.WatcherLikeWaterPower:
                 if (hook == HotHookMask.BeforeTurnEnd && args.Side == HotCombatSide.Player && s.Powers[powerIdx].OwnerSlot == 0
                     && HotWatcher.IsInStance(in s, rules, HotPowerId.WatcherCalm))

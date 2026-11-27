@@ -61,6 +61,46 @@ internal static partial class HotWatcher
         return HotPowerId.None;
     }
 
+    /// <summary>
+    /// RestfulPower.ModifyDamageMultiplicative 的系数：target 是休闲的主人、dealer 不是它、当时的伤害 &gt; 0、在平静里时，
+    /// 返回 <c>Math.Max(1, Math.Floor(amount × (1 − clamp(层数, 0, 100) / 100))) / amount</c>，否则 1。
+    /// 原版是 <c>num *= 系数</c>，系数常常除不尽（比如 9/13），所以调用方要用同一个 decimal 式子乘，不能化简成「取 75% 下取整」。
+    /// </summary>
+    internal static decimal RestfulFactor(in CombatHotState s, HotRules rules, int powerIdx, byte dealerSlot, byte targetSlot, decimal amount)
+    {
+        byte owner = s.Powers[powerIdx].OwnerSlot;
+        if (targetSlot != owner || dealerSlot == owner || amount <= 0m || !IsInStance(in s, rules, HotPowerId.WatcherCalm))
+            return 1m;
+        decimal num = (decimal)Math.Clamp(s.Powers[powerIdx].Amount, 0, 100) / 100m;
+        return Math.Max(1m, Math.Floor(amount * (1m - num))) / amount;
+    }
+
+    /// <summary>
+    /// 原版 dealer 是玩家、内核却传了 0xFF 的那几处（回合结束时手里的灼伤 / 腐朽 / 悔恨等）在这里标一下，
+    /// 休闲只看 dealer 是不是自己。见 HotCombatEngine.ExecuteTurnEndInHandCard。
+    /// </summary>
+    [ThreadStatic] internal static bool t_unpoweredDealerIsPlayer;
+
+    /// <summary>
+    /// 非有力伤害打到玩家身上：原版监听者都不改它，只有休闲会改（按原始伤害算系数）。
+    /// 内核的 dealer 0xFF 在原版里有两种：真的没有 dealer（毒、坠亡、王室毒药、爆炸、电流），
+    /// 或者用 cardSource 重载由牌的主人当 dealer（上面那几张状态 / 诅咒牌、带牌来源的失去最大生命）。后一种算玩家。
+    /// </summary>
+    internal static decimal ApplyRestfulToUnpoweredDamage(in CombatHotState s, HotRules rules, byte dealerSlot, byte targetSlot, decimal damage, ushort cardDefId)
+    {
+        ushort restfulDefId = rules.GetPowerDefId(HotPowerId.WatcherRestfulPower);
+        if (restfulDefId == 0)
+            return damage;
+        if (dealerSlot == 0xFF && (t_unpoweredDealerIsPlayer || cardDefId != 0))
+            dealerSlot = 0;
+        for (int i = 0; i < s.PowerCount; i++)
+        {
+            if (s.Powers[i].PowerDefId == restfulDefId && s.Powers[i].OwnerSlot == targetSlot)
+                damage *= RestfulFactor(in s, rules, i, dealerSlot, targetSlot, damage);
+        }
+        return damage;
+    }
+
     internal static bool IsInStance(in CombatHotState s, HotRules rules, HotPowerId stance)
         => HotCombatEngine.GetPowerAmountById(in s, rules, 0, stance) > 0;
 

@@ -1224,6 +1224,30 @@ internal static partial class HotCombatEngine
         HotCard c = s.Cards[playIdx];
         HotCardDef def = rules.Cards[c.CardDefId];
 
+        // Watcher fork：这些牌在原版里用 CreatureCmd.Damage(…, cardSource: this, cardPlay: null) 打自己，
+        // 那个重载把 dealer 设成 cardSource.Owner.Creature（玩家）。内核这里传的是 0xFF，原版监听者不分这两种；
+        // 观者的休闲分（dealer 是玩家就不减），所以在这段里告诉它真正的 dealer 是玩家。
+        HotWatcher.t_unpoweredDealerIsPlayer = true;
+        try
+        {
+            ExecuteTurnEndInHandCardEffect(ref s, ref cold, rules, scratch, playIdx, in c, def, handCountSnapshot);
+        }
+        finally
+        {
+            HotWatcher.t_unpoweredDealerIsPlayer = false;
+        }
+    }
+
+    private static void ExecuteTurnEndInHandCardEffect(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int playIdx,
+        in HotCard c,
+        HotCardDef def,
+        int handCountSnapshot)
+    {
         switch (def.CardId)
         {
             case HotCustomCardId.Burn:
