@@ -49,7 +49,7 @@ internal static class WatcherAdmission
             HotCustomCardId.Stoke, HotCustomCardId.WhiteNoise, HotCustomCardId.Discovery,
             HotCustomCardId.Abundance, HotCustomCardId.Distraction, HotCustomCardId.MadScience,
             HotCustomCardId.Metamorphosis, HotCustomCardId.Jackpot,
-            // 随机生成药水：药水池里有攻击 / 技能 / 能力药水（它们会从观者卡池拿牌），还有没实现的观者药水。
+            // 随机生成药水：药水池里有 ATTACK_POTION / SKILL_POTION / POWER_POTION（它们会从观者卡池拿牌），还有没实现的观者药水。
             HotCustomCardId.Alchemize,
             // 这几张牌施加下面那几个会生成牌的 Power。
             HotCustomCardId.Calamity, HotCustomCardId.CreativeAi, HotCustomCardId.HelloWorld,

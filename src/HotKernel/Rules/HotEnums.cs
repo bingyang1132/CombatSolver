@@ -895,7 +895,7 @@ internal enum HotCustomCardId : ushort
     WasteAway = 857,
     WheelOfFortune = 858,
     // ---- Watcher (fork) ----
-    // 观者内容的枚举一次分配完（见 Sim/Content/Watcher/README 与 .local/watcher-progress.md）。
+    // 观者内容的枚举一次分配完（对照表 Sim/Content/Watcher/HotWatcherIds.cs，分组见 .local/watcher-progress.md）。
     // 已分配的编号不要改、不要挪；没实现的内容靠建根放行清单拒绝，不靠「没有编号」。
     WatcherStrike = 859,
     WatcherDefend = 860,
@@ -1305,7 +1305,7 @@ internal enum HotPowerId : ushort
     YahPower = 302,
     YouAreMinePower = 303,
     // ---- Watcher (fork) ----
-    // 观者内容的枚举一次分配完（见 Sim/Content/Watcher/README 与 .local/watcher-progress.md）。
+    // 观者内容的枚举一次分配完（对照表 Sim/Content/Watcher/HotWatcherIds.cs，分组见 .local/watcher-progress.md）。
     // 已分配的编号不要改、不要挪；没实现的内容靠建根放行清单拒绝，不靠「没有编号」。
     WatcherCalm = 304,
     WatcherWrath = 305,
@@ -1662,7 +1662,7 @@ internal enum HotRelicId : ushort
     Wuppy = 315,
     YummyCookie = 316,
     // ---- Watcher (fork) ----
-    // 观者内容的枚举一次分配完（见 Sim/Content/Watcher/README 与 .local/watcher-progress.md）。
+    // 观者内容的枚举一次分配完（对照表 Sim/Content/Watcher/HotWatcherIds.cs，分组见 .local/watcher-progress.md）。
     // 已分配的编号不要改、不要挪；没实现的内容靠建根放行清单拒绝，不靠「没有编号」。
     WatcherPureWater = 317,
     WatcherHolyWater = 318,
@@ -1748,7 +1748,7 @@ internal enum HotCustomPotionId : ushort
     VulnerablePotion = 66,
     WeakPotion = 67,
     // ---- Watcher (fork) ----
-    // 观者内容的枚举一次分配完（见 Sim/Content/Watcher/README 与 .local/watcher-progress.md）。
+    // 观者内容的枚举一次分配完（对照表 Sim/Content/Watcher/HotWatcherIds.cs，分组见 .local/watcher-progress.md）。
     // 已分配的编号不要改、不要挪；没实现的内容靠建根放行清单拒绝，不靠「没有编号」。
     WatcherAmbrosia = 68,
     WatcherBottledMiracle = 69,

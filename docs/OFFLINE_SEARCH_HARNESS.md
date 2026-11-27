@@ -33,6 +33,10 @@ dotnet build tools\search\OfflineSearchHarness\OfflineSearchHarness.csproj -c Re
   OfflineSearchHarness.exe --fuzz-combat --fights 500 --seed 4026 --phase high-risk --max-turns 30 --dump-dir .local\tmp\fuzz
   ```
   - `--phase` 支持：`all` | `sweep` | `synergy` | `high-risk`（80% Tier2 / 20% Tier1）
+  - Watcher fork：`--phase watcher`（观者 + 少量原版无色牌 / 遗物 / 药水）与 `--phase watcher-pure`（只有观者内容），
+    只抽已放行的观者内容；`--focus A,B` 让每场都带上这几样。需要先设
+    `OFFLINE_HARNESS_EXTRA_MODS=E:/Modding/SlayTheSpire2/reference/workshop-backup-20261127/Watcher-0.10.20/Watcher.dll`
+    （观者 0.10.20 的备份，分号可分隔多个 DLL）。进度与用法见 `.local/watcher-progress.md`。
 - **`--replay-fuzz <repro.json>`**：确定性回放 `--fuzz-combat` 或压测导出的单个最小复现包。
 - **`--soak-deploy`**：整场运行“搜索 → 实机部署 → 跨回合续用”链路，统计计划外重算（目标为 0）与部署失败：
   ```powershell

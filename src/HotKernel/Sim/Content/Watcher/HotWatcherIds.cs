@@ -5,7 +5,7 @@ namespace CombatSolver.HotKernel;
 /// 这张表和 <c>HotEnums.cs</c> 里的观者编号一一对应，<b>一次分配完，以后不改</b>。
 /// 某样内容还没实现时，目录里放一个占位条目（领域是观者、没有钩子）；建根时它不在
 /// <see cref="HotWatcher.ImplementedEntries"/> 里，所以照样被拒绝。
-/// 由 .local 下的生成脚本产出；手改时注意和枚举保持同序。
+/// 由 .local/watcher-tools/watcher_ids.py 产出；手改时注意和枚举保持同序。
 /// </summary>
 internal static class HotWatcherIds
 {

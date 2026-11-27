@@ -394,7 +394,7 @@ internal static partial class HotWatcher
     /// 1. 手里（= 留下来的牌）每一张「本回合会保留」的牌（有保留关键词或单回合保留）：
     ///    坚韧 格挡 += MagicNumber；旋转打击 伤害 += MagicNumber；时之沙 本场费用 −1（只降不升）。
     /// 2. 每个确立基础 Power：留下来的牌里「本回合会保留」或「整手保留」（有 RetainHandPower 且本回合不弃手牌）的，
-    ///    本场费用 −Amount（只降不升）。卢恩金字塔只是不弃手牌，不算整手保留。
+    ///    本场费用 −Amount（只降不升）。只有 RunicPyramid 时只是不弃手牌，不算整手保留。
     /// </summary>
     internal static void OnAfterFlush(
         ref CombatHotState s,
