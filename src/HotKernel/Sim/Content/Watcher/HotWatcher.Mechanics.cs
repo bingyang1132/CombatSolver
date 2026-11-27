@@ -353,9 +353,13 @@ internal static partial class HotWatcher
         }
         scratch.EndChoiceGroup();
 
-        for (int i = 0; i < pickedCount; i++)
+        // 选中的牌按它们在抽牌堆里的顺序（也就是预见界面上的顺序）放进弃牌堆，不按点选的先后：
+        // 计划导出也按这个顺序写（见 HotPlanMaterializer 的 SortTokensByOption），游戏不管按哪种顺序返回结果都一样。
+        for (int i = 0; i < topCount; i++)
         {
-            int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Draw, picked[i]);
+            if (!picked[..pickedCount].Contains(top[i]))
+                continue;
+            int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Draw, top[i]);
             if (idx >= 0)
                 HotPiles.MoveCard(ref s, idx, HotPileKind.Discard, s.DiscardCount);
         }
@@ -603,4 +607,174 @@ internal static partial class HotWatcher
             || HotCombatEngine.GetPowerAmountById(in s, rules, 0, HotPowerId.WatcherMasterRealityPower) > 0;
         return HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, defId, pile, offset, upgrade, createdByPlayer: true);
     }
+
+    // =====================================================================
+    // 牌级钩子（核心文件里的挂钩点调这里，再分给内容组）
+    // =====================================================================
+
+    /// <summary>
+    /// 打出的牌是观者牌时，原版 AfterCardPlayed 派发完 Power / 遗物之后调（每一次打出都调，含重放）。
+    /// 对应 mod 牌自己覆盖的 <c>AfterCardPlayed(cardPlay)</c> 且 <c>cardPlay.Card == this</c> 的情形（发泄）。
+    /// </summary>
+    internal static void AfterCardPlayedCardLevel(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        ushort cardUid,
+        ushort cardDefId,
+        int playIndex,
+        int playCount)
+    {
+        if (cardDefId == 0 || cardDefId >= rules.Cards.Length)
+            return;
+        HotWatcherHookedContent.AfterOwnCardPlayed(ref s, ref cold, rules, scratch, rules.Cards[cardDefId].CardId, cardUid, playIndex, playCount);
+    }
+
+    /// <summary>
+    /// 抽到一张观者牌时，原版 AfterCardDrawn 派发完 Power / 遗物、原版牌自己的抽到效果之后调。
+    /// 对应 mod 牌自己覆盖的 <c>AfterCardDrawn(card)</c> 且 <c>card == this</c> 的情形（机械降神）。
+    /// </summary>
+    internal static void AfterCardDrawnCardLevel(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int cardIdx,
+        bool fromHandDraw)
+    {
+        if ((uint)cardIdx >= (uint)s.TotalCardCount)
+            return;
+        ushort defId = s.Cards[cardIdx].CardDefId;
+        if (defId == 0 || defId >= rules.Cards.Length)
+            return;
+        HotWatcherHookedContent.AfterOwnCardDrawn(ref s, ref cold, rules, scratch, rules.Cards[defId].CardId, cardIdx, fromHandDraw);
+    }
+
+    /// <summary>
+    /// 原版 <c>Hook.ShouldTakeExtraTurn</c> 第二轮（<c>ShouldTakeExtraTurn</c>）里观者的额外回合 Power。
+    /// 第二轮按监听顺序（玩家 Power 顺序）取第一个说「要」的：原版 ExtraTurnPower（Amount &gt; 0）
+    /// 排在前面就让原版处理（返回 false）；观者的排在前面就由它给额外回合，并按它的 <c>AfterTakingExtraTurn</c> 移除。
+    /// 移除前 mod 会把玩家记进「额外回合来自观者」的静态集合，只用来让 Pael 之眼的 AfterTakingExtraTurn 跳过一次；
+    /// 单人局里 Pael 之眼只有自己是来源时才会被调到，而集合在下一个回合开始就被 Pael 之眼的补丁清掉，所以不影响结果，不建模。
+    /// </summary>
+    internal static bool TryConsumeExtraTurnPower(ref CombatHotState s, HotRules rules)
+    {
+        ushort watcherId = rules.GetPowerDefId(HotPowerId.WatcherExtraTurnPower);
+        if (watcherId == 0)
+            return false;
+        ushort vanillaId = rules.GetPowerDefId(HotPowerId.ExtraTurnPower);
+        for (int i = 0; i < s.PowerCount; i++)
+        {
+            ref readonly HotPower p = ref s.Powers[i];
+            if (p.OwnerSlot != 0 || p.Amount == 0)
+                continue;
+            if (vanillaId != 0 && p.PowerDefId == vanillaId && p.Amount > 0)
+                return false;
+            if (p.PowerDefId == watcherId)
+            {
+                HotCombatEngine.RemovePowerAt(ref s, i);
+                s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// <c>WatcherCombatHelper.EndTurnSafely</c>（单人局 = <c>PlayerCmd.EndTurn(owner, canBackOut: false)</c>）：
+    /// 记一个「结束回合」请求，这张牌打完以后结束回合。
+    /// </summary>
+    internal static void EndTurnSafely() => HotCombatEngine.RequestPlayerTurnEnd();
+
+    /// <summary>
+    /// 把打出区里的一张牌按 <c>CardPileCmd.Add(card, Draw, CardPilePosition.Random)</c> 放进抽牌堆随机位置
+    /// （<c>Rng.Shuffle.NextInt(抽牌堆张数 + 1)</c>），然后按「牌离开打出区」触发猛虎下山推迟的抽牌。
+    /// </summary>
+    internal static void MovePlayedCardToDrawRandom(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int playIdx)
+    {
+        int offset = HotRng.NextInt(ref s.Rng[(int)HotRngStream.Shuffle], s.DrawCount + 1);
+        HotPiles.MoveCard(ref s, playIdx, HotPileKind.Draw, offset);
+        if (s.Watcher.RushdownPendingDraws != 0)
+            AfterPlayedCardLeftPlay(ref s, ref cold, rules, scratch, removedFromCombat: false);
+    }
+
+    // =====================================================================
+    // 天人形态（DevaPower 的实例列表放在 HotWatcherState.DevaInstances，Power 的 Amount = 实例之和）
+    // =====================================================================
+
+    /// <summary>
+    /// 天人形态打出：没有 DevaPower 就施加 1（AfterApplied 用 max(1, Amount) 起一个实例）；
+    /// 已经有了就 <c>AddInstance(1)</c>：加一个从 1 开始的新实例，Amount = 和。
+    /// </summary>
+    internal static void PlayDevaForm(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch)
+    {
+        ushort defId = rules.GetPowerDefId(HotPowerId.WatcherDevaPower);
+        int idx = defId == 0 ? -1 : HotCombatEngine.FindPowerIndex(in s, 0, defId);
+        ref HotWatcherState w = ref s.Watcher;
+        if (idx < 0)
+        {
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, ownerSlot: 0, applierSlot: 0,
+                HotPowerId.WatcherDevaPower, 1, isCardSource: true);
+            idx = defId == 0 ? -1 : HotCombatEngine.FindPowerIndex(in s, 0, defId);
+            if (idx < 0)
+                return;
+            if (w.DevaInstanceCount == 0)
+            {
+                w.DevaInstances[0] = (short)Math.Max(1, s.Powers[idx].Amount);
+                w.DevaInstanceCount = 1;
+                SyncDevaAmount(ref s, rules, idx);
+            }
+            return;
+        }
+        if (w.DevaInstanceCount >= HotWatcherState.MaxDevaInstances)
+            throw new HotCapacityExceededException($"天人形态实例超过 {HotWatcherState.MaxDevaInstances} 个。");
+        w.DevaInstances[w.DevaInstanceCount++] = 1;
+        SyncDevaAmount(ref s, rules, idx);
+    }
+
+    /// <summary>DevaPower.AfterEnergyReset：没有实例就按 max(1, Amount) 补一个；获得实例之和的能量；每个实例 +1；Amount = 和。</summary>
+    internal static void DevaAfterEnergyReset(ref CombatHotState s, HotRules rules, int powerIdx)
+    {
+        ref HotWatcherState w = ref s.Watcher;
+        if (w.DevaInstanceCount == 0)
+        {
+            w.DevaInstances[0] = (short)Math.Max(1, s.Powers[powerIdx].Amount);
+            w.DevaInstanceCount = 1;
+        }
+        int sum = 0;
+        for (int i = 0; i < w.DevaInstanceCount; i++)
+            sum += w.DevaInstances[i];
+        HotCombatEngine.GainEnergy(ref s, rules, sum);
+        for (int i = 0; i < w.DevaInstanceCount; i++)
+            w.DevaInstances[i]++;
+        SyncDevaAmount(ref s, rules, powerIdx);
+    }
+
+    private static void SyncDevaAmount(ref CombatHotState s, HotRules rules, int powerIdx)
+    {
+        ref HotWatcherState w = ref s.Watcher;
+        int sum = 0;
+        for (int i = 0; i < w.DevaInstanceCount; i++)
+            sum += w.DevaInstances[i];
+        if ((uint)powerIdx < (uint)s.PowerCount)
+            HotCombatEngine.SetPowerAmount(ref s, rules, 0, s.Powers[powerIdx].PowerDefId, sum);
+    }
+
+    /// <summary>
+    /// 计划导出用：观者牌发起的一次多选要选几张（游戏里是一次 FromSimpleGrid，内核逐张选）。
+    /// 不是这几张牌就返回 false，导出照原版规则处理。
+    /// </summary>
+    internal static bool TryGetChoiceShape(HotCustomCardId cardId, in HotCard card, HotCardDef def, in CombatHotState probe,
+        out int maxSelect, out bool optional, out bool moveToHand)
+        => HotWatcherTurnControlContent.TryGetChoiceShape(cardId, in card, def, in probe, out maxSelect, out optional, out moveToHand);
 }

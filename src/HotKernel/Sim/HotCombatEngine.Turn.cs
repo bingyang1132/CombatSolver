@@ -1503,6 +1503,9 @@ internal static partial class HotCombatEngine
 
     private static bool ConsumeExtraTurnFlag(ref CombatHotState s, HotRules rules)
     {
+        // Watcher fork：观者的额外回合（腾跃）和原版 ExtraTurnPower 都在第二轮里按 Power 顺序比，谁在前用谁。
+        if (HotWatcher.TryConsumeExtraTurnPower(ref s, rules))
+            return true;
         ushort extraId = rules.GetPowerDefId(HotPowerId.ExtraTurnPower);
         if (extraId == 0)
             return false;

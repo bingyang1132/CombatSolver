@@ -102,19 +102,34 @@ internal static partial class HotRootBuilder
         {
             if (power.GetType().Assembly != vanillaAssembly)
                 continue;
-            HotPowerId id = HotPowerCatalog.FindByEntry(power.Id.Entry);
-            if (id == HotPowerId.None || table[(int)id] != null)
-                continue;
-            ExtractSemanticVars(power, out string[] varNames, out decimal[] varValues, out string?[]? varStrings);
-            table[(int)id] = new CanonicalPowerTemplate
+            AddPowerTemplate(table, power);
+        }
+        // Watcher fork：观者的 Power 也要有规范变量（比如天人化的 GainEnergy），否则战斗中新施加的观者 Power 戳记对不上。
+        // 离线宿主里观者程序集不算「mod」，不在 ModelDb.AllPowers 里，所以从注册表本身找。
+        foreach (AbstractModel model in ModelDb.All)
+        {
+            if (model is PowerModel power
+                && string.Equals(power.GetType().Assembly.GetName().Name, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal))
             {
-                OrderedVarNames = varNames,
-                DefaultVarValues = varValues,
-                OrderedVarStrings = varStrings,
-                InstanceType = power.InstanceType,
-            };
+                AddPowerTemplate(table, power);
+            }
         }
         return table;
+    }
+
+    private static void AddPowerTemplate(CanonicalPowerTemplate?[] table, PowerModel power)
+    {
+        HotPowerId id = HotPowerCatalog.FindByEntry(power.Id.Entry);
+        if (id == HotPowerId.None || table[(int)id] != null)
+            return;
+        ExtractSemanticVars(power, out string[] varNames, out decimal[] varValues, out string?[]? varStrings);
+        table[(int)id] = new CanonicalPowerTemplate
+        {
+            OrderedVarNames = varNames,
+            DefaultVarValues = varValues,
+            OrderedVarStrings = varStrings,
+            InstanceType = power.InstanceType,
+        };
     }
 
     private sealed class CanonicalCardTemplate

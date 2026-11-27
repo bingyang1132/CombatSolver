@@ -734,6 +734,14 @@ internal static partial class HotCombatEngine
                     return true;
             }
 
+            // Watcher fork：牌自己的 AfterCardPlayed（发泄把自己洗回抽牌堆）。监听顺序里牌排在 Power / 遗物之后。
+            if (cardDef.Domain == HotCardDomain.Watcher && !IsOverOrEnding(in s))
+            {
+                HotWatcher.AfterCardPlayedCardLevel(ref s, ref cold, rules, scratch, playCardUid, cardDefId, playIndex, playCount);
+                if (scratch.NeedsChoice)
+                    return true;
+            }
+
             // Clear FirstPlayCardUid once the first melody play's AfterCardPlayed phase has completed
             // (!scratch.NeedsChoice), so replaying the same card later this turn cannot re-trigger
             // identity-based melody hooks (ViolentChordPower / SongPathPower).
@@ -996,6 +1004,14 @@ internal static partial class HotCombatEngine
                         {
                             int rolled = HotRng.NextInt(ref s.Rng[(int)HotRngStream.CombatEnergyCosts], 4);
                             CostSetThisCombat(ref s.Cards[liveDrawnIdx], ref cold, rolled);
+                        }
+
+                        // Watcher fork：牌自己的 AfterCardDrawn（机械降神抽到就自动打出）。
+                        if (drawnDef.Domain == HotCardDomain.Watcher)
+                        {
+                            HotWatcher.AfterCardDrawnCardLevel(ref s, ref cold, rules, scratch, liveDrawnIdx, fromHandDraw);
+                            if (scratch.NeedsChoice)
+                                break;
                         }
                     }
                 }

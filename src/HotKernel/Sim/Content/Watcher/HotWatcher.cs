@@ -131,6 +131,7 @@ internal static partial class HotWatcher
             HotWatcherTalismanContent.Implemented,
             HotWatcherRelicPotionContent.Implemented,
             HotWatcherMultiplayerContent.Implemented,
+            HotWatcherHookedContent.Implemented,
         })
         {
             foreach (string e in list)
@@ -173,7 +174,7 @@ internal static partial class HotWatcher
         RegisterAll(new HotWatcherCatalog(potions: arr));
     }
 
-    private static void RegisterAll(HotWatcherCatalog cat)
+    internal static void RegisterAll(HotWatcherCatalog cat)
     {
         HotWatcherCoreContent.Register(cat);
         HotWatcherStanceContent.Register(cat);
@@ -186,6 +187,8 @@ internal static partial class HotWatcher
         HotWatcherTalismanContent.Register(cat);
         HotWatcherRelicPotionContent.Register(cat);
         HotWatcherMultiplayerContent.Register(cat);
+        // 主线的「要新挂钩」组最后登记，覆盖别的组可能留下的占位。
+        HotWatcherHookedContent.Register(cat);
     }
 
     // =====================================================================
@@ -210,7 +213,8 @@ internal static partial class HotWatcher
         // 姿态三件套在每一场观者战斗里都可能出现（换姿态会移除另外两个），统一注册进规则。
         EnsureCorePowers(ensurePowerDefId);
 
-        if (HotWatcherCoreContent.TryCompileCard(cardId, ensurePowerDefId, ops)
+        if (HotWatcherHookedContent.TryCompileCard(cardId, ensurePowerDefId, ops)
+            || HotWatcherCoreContent.TryCompileCard(cardId, ensurePowerDefId, ops)
             || HotWatcherStanceContent.TryCompileCard(cardId, ensurePowerDefId, ops)
             || HotWatcherMantraContent.TryCompileCard(cardId, ensurePowerDefId, ops)
             || HotWatcherScryContent.TryCompileCard(cardId, ensurePowerDefId, ops)
@@ -252,7 +256,8 @@ internal static partial class HotWatcher
         int targetEnemySlot)
     {
         HotWatcherPlay play = new(rules.Cards[cardDefId], in card, cardDefId, targetEnemySlot);
-        if (HotWatcherCoreContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
+        if (HotWatcherHookedContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
+            || HotWatcherCoreContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
             || HotWatcherStanceContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
             || HotWatcherMantraContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
             || HotWatcherScryContent.TryPlayCard(ref s, ref cold, rules, scratch, in play)
@@ -274,7 +279,8 @@ internal static partial class HotWatcher
         => HotWatcherAttackContent.IsPlayable(in s, def, rules)
             && HotWatcherStanceContent.IsPlayable(in s, def, rules)
             && HotWatcherGenerateContent.IsPlayable(in s, def, rules)
-            && HotWatcherTurnControlContent.IsPlayable(in s, def, rules);
+            && HotWatcherTurnControlContent.IsPlayable(in s, def, rules)
+            && HotWatcherHookedContent.IsPlayable(in s, def, rules);
 
     // =====================================================================
     // Power 钩子（HotCombatEngine.Powers 的领域分派调）
@@ -290,7 +296,8 @@ internal static partial class HotWatcher
         ref HotHookArgs args)
     {
         HotPowerId powerId = rules.Powers[s.Powers[powerIdx].PowerDefId].PowerId;
-        if (HotWatcherCoreContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
+        if (HotWatcherHookedContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
+            || HotWatcherCoreContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
             || HotWatcherStanceContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
             || HotWatcherMantraContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
             || HotWatcherScryContent.TryPowerHook(ref s, ref cold, rules, scratch, hook, powerId, powerIdx, ref args)
@@ -320,7 +327,8 @@ internal static partial class HotWatcher
         HotRelicId relicId,
         ref HotHookArgs args)
     {
-        if (HotWatcherCoreContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
+        if (HotWatcherHookedContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
+            || HotWatcherCoreContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
             || HotWatcherStanceContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
             || HotWatcherMantraContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
             || HotWatcherScryContent.TryRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args)
@@ -349,7 +357,8 @@ internal static partial class HotWatcher
         HotCustomPotionId potionId,
         int targetEnemySlot)
     {
-        if (HotWatcherCoreContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)
+        if (HotWatcherHookedContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)
+            || HotWatcherCoreContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)
             || HotWatcherStanceContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)
             || HotWatcherMantraContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)
             || HotWatcherScryContent.TryUsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot)

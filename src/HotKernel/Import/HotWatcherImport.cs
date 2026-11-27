@@ -86,6 +86,20 @@ internal static class HotWatcherImport
                     }
                     break;
                 }
+                case "DEVA_POWER":
+                {
+                    // DevaPower.Instances（GetInternalData<List<int>>()）：每个实例下回合给的能量，Amount = 和。
+                    PropertyInfo p = power.GetType().GetProperty("Instances", AnyInstance)
+                        ?? throw new InvalidOperationException("天人化 Power 上找不到 Instances，观者版本不对。");
+                    if (p.GetValue(power) is not IList<int> instances)
+                        throw new InvalidOperationException("天人化 Power 的 Instances 不是 List<int>，观者版本不对。");
+                    if (instances.Count > HotWatcherState.MaxDevaInstances)
+                        throw new HotCapacityExceededException($"天人形态实例超过 {HotWatcherState.MaxDevaInstances} 个。");
+                    hot.Watcher.DevaInstanceCount = (byte)instances.Count;
+                    for (int i = 0; i < instances.Count; i++)
+                        hot.Watcher.DevaInstances[i] = (short)Math.Clamp(instances[i], short.MinValue, short.MaxValue);
+                    break;
+                }
                 case "RUSHDOWN_POWER":
                 {
                     FieldInfo f = power.GetType().GetField("PendingDraws", AnyInstance)

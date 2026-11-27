@@ -691,7 +691,8 @@ internal static class HotPlanMaterializer
         bool IsTouchOfInsanity,
         bool IsChoicesParadox,
         int KiChantTopLimit,
-        bool ConsumesTurnStartHandQueue);
+        bool ConsumesTurnStartHandQueue,
+        bool SortTokensByOption = false);
 
     private sealed class OpenMultiSelectPrompt
     {
@@ -710,6 +711,8 @@ internal static class HotPlanMaterializer
         public HotColdSidecar? StartCold;
         public ushort[]? AllowedUids;
         public int StartCandidateCount;
+        /// <summary>Watcher fork：内核按选项顺序结算的多选（观者预见、冥想），计划里也按选项顺序写。</summary>
+        public bool SortTokensByOption;
         public readonly List<ushort> PickedUids = new(4);
         public readonly List<int> PickedOptionIndices = new(4);
         public readonly List<PlanCardToken> PickedTokens = new(4);
@@ -952,6 +955,7 @@ internal static class HotPlanMaterializer
                     StartCold = probeCold,
                     AllowedUids = pendingAllowedUids.IsEmpty ? null : pendingAllowedUids.ToArray(),
                     StartCandidateCount = totalCandidates,
+                    SortTokensByOption = meta.SortTokensByOption,
                 };
                 nextPrompt.PickedUids.Add(sel.CardUidOrIndex);
                 nextPrompt.PickedOptionIndices.Add(optionIndex);
@@ -988,11 +992,19 @@ internal static class HotPlanMaterializer
         // Vanilla 0.113.1 CardSelectCmd implicit all-card selection (when MinSelect == MaxSelect
         // and eligible option count <= MinSelect) returns options in exact candidate order, which
         // NativeChoiceRuntime.ValidateImplicitSelection asserts strictly via SequenceEqual.
-        if (!prompt.IsOptional && count > 1 && prompt.StartCandidateCount > 0 && count == prompt.StartCandidateCount)
+        if (count > 1
+            && (prompt.SortTokensByOption
+                || (!prompt.IsOptional && prompt.StartCandidateCount > 0 && count == prompt.StartCandidateCount)))
         {
             int[] indices = new int[count];
             for (int i = 0; i < count; i++)
-                indices[i] = prompt.PickedOptionIndices[i];
+            {
+                // Watcher fork：观者的多选界面（预见 = 抽牌堆顶几张、冥想 = 弃牌堆）按牌堆里的顺序摆，
+                // 内核也按牌堆顺序结算，所以按牌在牌堆里的位置排（抽牌堆的选项序号是排过序的显示顺序，不能用）。
+                indices[i] = prompt.SortTokensByOption
+                    ? HotCombatEngine.FindCardIndexByUid(in prompt.StartState, prompt.Pile, prompt.PickedUids[i])
+                    : prompt.PickedOptionIndices[i];
+            }
 
             for (int i = 1; i < count; i++)
             {
@@ -1072,7 +1084,8 @@ internal static class HotPlanMaterializer
                 IsTouchOfInsanity: false,
                 IsChoicesParadox: false,
                 KiChantTopLimit: 0,
-                ConsumesTurnStartHandQueue: false);
+                ConsumesTurnStartHandQueue: false,
+                SortTokensByOption: true);
         }
 
         // 1. Card-sourced choice (sourceCardDefId > 0)
@@ -1085,6 +1098,24 @@ internal static class HotPlanMaterializer
 
             int maxSelect = 1;
             int kiChantTopLimit = 0;
+
+            // Watcher fork：观者牌发起的多选（冥想……），一次要选几张由内容组给出。
+            if (cardDef.Domain == HotCardDomain.Watcher
+                && TryFindSourceCard(in stateBefore, in probeState, action, sourceCardDefId, out HotCard watcherCard)
+                && HotWatcher.TryGetChoiceShape(cardId, in watcherCard, cardDef, in probeState,
+                    out int watcherMax, out bool watcherOptional, out bool watcherToHand))
+            {
+                return new ChoicePromptMeta(
+                    SourceId: sourceId,
+                    Effect: watcherToHand ? PlanChoiceEffect.MoveToHand : effect,
+                    MaxSelect: watcherMax,
+                    IsOptional: watcherOptional,
+                    IsTouchOfInsanity: false,
+                    IsChoicesParadox: false,
+                    KiChantTopLimit: 0,
+                    ConsumesTurnStartHandQueue: false,
+                    SortTokensByOption: true);
+            }
 
             switch (cardId)
             {
