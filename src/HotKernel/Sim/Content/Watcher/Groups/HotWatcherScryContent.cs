@@ -18,7 +18,7 @@ internal static class HotWatcherScryContent
     internal static readonly string[] Implemented =
     [
         "WATCHER_THIRD_EYE", "WATCHER_CUT_THROUGH_FATE", "WATCHER_JUST_LUCKY", "WATCHER_WEAVE",
-        "WATCHER_NIRVANA", "NIRVANA_POWER", "WATCHER_FORESIGHT", "FORESIGHT_POWER", "GOLDEN_EYE",
+        "WATCHER_NIRVANA", "NIRVANA_POWER", "WATCHER_FORESIGHT", "FORESIGHT_POWER", "GOLDEN_EYE", "MELANGE",
     ];
 
     internal static void Register(HotWatcherCatalog cat)

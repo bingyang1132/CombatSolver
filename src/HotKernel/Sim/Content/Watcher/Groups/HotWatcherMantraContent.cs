@@ -20,7 +20,7 @@ internal static class HotWatcherMantraContent
     internal static readonly string[] Implemented =
     [
         "WATCHER_PROSTRATE", "WATCHER_WORSHIP", "WATCHER_PRAY", "WATCHER_DEVOTION", "DEVOTION_POWER",
-        "WATCHER_BRILLIANCE", "DAMARU",
+        "WATCHER_BRILLIANCE", "DAMARU", "WATCHER_PREACH", "GOSPEL_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
