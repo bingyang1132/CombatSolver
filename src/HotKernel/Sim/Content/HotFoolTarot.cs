@@ -3272,6 +3272,10 @@ internal static class HotFoolTarot
         // while keeping s.HistoryCourseCard intact.
         if (s.HistoryCourseUid == cardUid)
             s.HistoryCourseUid = 0;
+        // Watcher fork：观者的「上一张打出的牌」记的也是哀悼一击那个对象；变成的悲伤是另一个对象（复用了 UID），
+        // 实机里已经找不到原来那张牌，所以清掉 UID（类型保留，GetPreviousPlayedCardType 读的是历史里的旧对象）。
+        if (s.Watcher.LastPlayedUid == cardUid)
+            s.Watcher.LastPlayedUid = 0;
         s.HistoryCardsGenerated++;
         s.Counters[(int)HotCounterSlot.SadnessGeneratedBefore]++;
         if (sadDef.HookMask != HotHookMask.None)

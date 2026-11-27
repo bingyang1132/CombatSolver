@@ -3005,6 +3005,7 @@ internal static class HotRegentNecro
             or HotPowerId.SetupStrikePower
             or HotPowerId.FlexPotionPower
             or HotPowerId.SpeedPotionPower
+            or HotPowerId.WatcherYangDexterityPower // Watcher fork：两仪的阳
             or HotPowerId.ReptileTrinketPower
             or HotPowerId.FeedingFrenzyPower
             or HotPowerId.AnticipatePower

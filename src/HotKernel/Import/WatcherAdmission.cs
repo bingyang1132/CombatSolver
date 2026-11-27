@@ -60,6 +60,8 @@ internal static class WatcherAdmission
             // 这几张牌施加下面那几个会生成牌的 Power。
             HotCustomCardId.Calamity, HotCustomCardId.CreativeAi, HotCustomCardId.HelloWorld,
             HotCustomCardId.CallOfTheVoid, HotCustomCardId.Entropy,
+            // 观者自己的他山之石：从别的角色卡池随机拿攻击牌，那些池子里有 JACKPOT 之类会从本角色（观者）卡池拿牌的牌。
+            HotCustomCardId.WatcherForeignInfluence,
         })
         {
             set.Add(HotCardCatalog.Get(id).Entry);

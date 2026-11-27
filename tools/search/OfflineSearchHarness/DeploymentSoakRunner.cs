@@ -278,6 +278,7 @@ internal static class DeploymentSoakRunner
         string repoRoot = ResolveRepoRoot();
         string outPath = Path.Combine(repoRoot, ".local", "offline-harness", "soak-deploy.json");
         string? dumpOutcomesPath = null;
+        List<string> focus = [];
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -296,6 +297,8 @@ internal static class DeploymentSoakRunner
                 case "--only-fight": onlyFight = int.Parse(NextVal()); break;
                 case "--out": outPath = Path.GetFullPath(NextVal()); break;
                 case "--dump-outcomes": dumpOutcomesPath = Path.GetFullPath(NextVal()); break;
+                // Watcher fork：只对 --pool watcher 有效，每场都塞进这些内容（同 --fuzz-combat --focus）。
+                case "--focus": focus.AddRange(NextVal().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
                 default: throw new ArgumentException($"--soak-deploy 未知选项：{key}");
             }
         }
@@ -331,7 +334,7 @@ internal static class DeploymentSoakRunner
         {
             "high-risk" => BuildHighRiskSoakScenarios(fights, seed),
             // Watcher fork：观者局，卡组从已放行的观者内容里抽（和 --fuzz-combat --phase watcher 同一套生成器）。
-            "watcher" => WatcherFuzzScenarios.Generate(fights, seed, maxTurns: 30, mixVanilla: true, focus: [])
+            "watcher" => WatcherFuzzScenarios.Generate(fights, seed, maxTurns: 30, mixVanilla: true, focus: focus)
                 .Select(static s => (s.Tag, s.Setup)).ToList(),
             _ => BuildSoakScenarios(fights, seed),
         };

@@ -777,4 +777,22 @@ internal static partial class HotWatcher
     internal static bool TryGetChoiceShape(HotCustomCardId cardId, in HotCard card, HotCardDef def, in CombatHotState probe,
         out int maxSelect, out bool optional, out bool moveToHand)
         => HotWatcherTurnControlContent.TryGetChoiceShape(cardId, in card, def, in probe, out maxSelect, out optional, out moveToHand);
+
+    /// <summary>观者「三选一 / 二选一」界面上的选项牌（许愿、形态药剂、画符）。它们不在 TokenCardPool 里，建根时要另外登记。</summary>
+    internal static bool IsChoiceOptionToken(string entry)
+        => entry is "WATCHER_WISH_ALMIGHTY" or "WATCHER_WISH_LIVE_FOREVER" or "WATCHER_WISH_FAME_AND_FORTUNE"
+            or "WATCHER_STANCE_POTION_CALM_CHOICE" or "WATCHER_STANCE_POTION_WRATH_CHOICE"
+            or "WATCHER_DRAW_TALISMAN_RANDOM_DECK" or "WATCHER_DRAW_TALISMAN_DIRECTED_HAND";
+
+    /// <summary>
+    /// 两仪的阳（YangDexterityPower : TemporaryDexterityPower）回合结束时退掉：移除这个 Power，敏捷 −Amount。
+    /// 跟原版 SpeedPotionPower 同一个基类、同一条路径（HotCombatEngine.RetireTempStat）。遗物药水组的 TryPowerHook 在 AfterTurnEnd 调这里。
+    /// </summary>
+    internal static void RetireYangDexterity(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, int powerIdx)
+    {
+        if ((uint)powerIdx >= (uint)s.PowerCount)
+            return;
+        HotCombatEngine.RetireTempStat(ref s, ref cold, rules, scratch, powerIdx, s.Powers[powerIdx].OwnerSlot,
+            HotPowerId.DexterityPower, -s.Powers[powerIdx].Amount);
+    }
 }

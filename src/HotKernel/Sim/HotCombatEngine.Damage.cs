@@ -22,6 +22,31 @@ internal static partial class HotCombatEngine
     private static int t_lastHitTotalPlusOverkill;
 
     /// <summary>
+    /// 一次命中结算完 HP 以后、还没派发的「伤害后」钩子参数。原版 CreatureCmd.Damage 打多个目标时，
+    /// 先把每个目标的伤害都结算完，再按目标顺序逐个派发 AfterBlockBroken / AfterCurrentHpChanged /
+    /// AfterDamageGiven / AfterDamageReceived，最后统一 Kill。群攻用 deferPostHooks 把这些攒起来最后一起派发。
+    /// </summary>
+    internal struct HotPostDamageRecord
+    {
+        public byte DealerSlot;
+        public byte TargetSlot;
+        public int CardIdx;
+        public ushort CardUid;
+        public ushort CardDefId;
+        public bool IsPoweredAttack;
+        public bool IsUnblockable;
+        public int BlockedInt;
+        public int UnblockedDamage;
+        public bool WasBlockBroken;
+        public bool WasFullyBlocked;
+        public bool WasTargetKilled;
+        public bool Valid;
+    }
+
+    [ThreadStatic]
+    private static HotPostDamageRecord t_lastDeferredPostDamage;
+
+    /// <summary>
     /// Exact STS2 0.113.1 block gain (Phase 1 compatibility overload without sidecar/scratch).
     /// </summary>
     public static int GainBlock(
@@ -268,9 +293,11 @@ internal static partial class HotCombatEngine
         int cardIdx,
         ushort cardDefId,
         bool deferKill = false,
-        bool capOnlyModifiers = false)
+        bool capOnlyModifiers = false,
+        bool deferPostHooks = false)
     {
         t_lastHitTotalPlusOverkill = 0;
+        t_lastDeferredPostDamage = default;
 
         if (dealerSlot != 0xFF)
         {
@@ -532,21 +559,6 @@ internal static partial class HotCombatEngine
             }
         }
 
-        if (wasBlockBroken && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockBroken) != 0)
-        {
-            HotHookArgs brokenArgs = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockBroken, ref brokenArgs);
-            if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
-        }
-
         if (unblockedDamage > 0)
         {
             if (targetSlot == 0)
@@ -562,20 +574,93 @@ internal static partial class HotCombatEngine
                     scratch.AttackUnblockedEnemyMask |= 1u << enemyIdx;
             }
             scratch.UnblockedDamageThisPlay = true;
-
-            if ((s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
-            {
-                HotHookArgs hpArgs = new()
-                {
-                    TargetSlot = targetSlot,
-                    Amount = unblockedDamage,
-                };
-                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref hpArgs);
-            }
         }
 
         if (isPoweredAttack && dealerSlot == 0 && targetSlot >= 3)
             s.Enemies[targetSlot - 3].PoweredHitsFromPlayer++;
+
+        HotPostDamageRecord post = new()
+        {
+            DealerSlot = dealerSlot,
+            TargetSlot = targetSlot,
+            CardIdx = cardIdx,
+            CardUid = cardUid,
+            CardDefId = cardDefId,
+            IsPoweredAttack = isPoweredAttack,
+            IsUnblockable = isUnblockable,
+            BlockedInt = blockedInt,
+            UnblockedDamage = unblockedDamage,
+            WasBlockBroken = wasBlockBroken,
+            WasFullyBlocked = wasFullyBlocked,
+            WasTargetKilled = wasTargetKilled,
+            Valid = true,
+        };
+        // 群攻：伤害后钩子和 Kill 都等所有目标结算完再做（见 HotPostDamageRecord）。只对敌人目标（不牵涉 Wuppy / Osty）。
+        if (deferPostHooks && targetSlot >= 3 && wuppyLoss == 0 && ostyLoss == 0)
+        {
+            t_lastDeferredPostDamage = post;
+            t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
+            return unblockedDamage;
+        }
+        if (!RunPostDamageHooks(ref s, ref cold, rules, scratch, in post))
+        {
+            t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
+            return unblockedDamage;
+        }
+
+        if (ostyDiedNow)
+            HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
+
+        if (!deferKill && (wasTargetKilled || GetCreatureRef(ref s, targetSlot).CurrentHp <= 0))
+            KillCreature(ref s, ref cold, rules, scratch, targetSlot, force: false, sourceCardDefId: cardDefId, sourceCardUid: cardUid);
+
+        t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
+        return unblockedDamage;
+    }
+
+    /// <summary>一次命中的「伤害后」钩子：AfterBlockBroken → AfterHpLost → AfterDamageGiven → AfterDamageReceived。要等选择时返回 false。</summary>
+    private static bool RunPostDamageHooks(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        in HotPostDamageRecord post)
+    {
+        byte dealerSlot = post.DealerSlot;
+        byte targetSlot = post.TargetSlot;
+        int cardIdx = post.CardIdx;
+        ushort cardUid = post.CardUid;
+        ushort cardDefId = post.CardDefId;
+        bool isPoweredAttack = post.IsPoweredAttack;
+        bool isUnblockable = post.IsUnblockable;
+        int blockedInt = post.BlockedInt;
+        int unblockedDamage = post.UnblockedDamage;
+        bool wasBlockBroken = post.WasBlockBroken;
+        bool wasFullyBlocked = post.WasFullyBlocked;
+        bool wasTargetKilled = post.WasTargetKilled;
+
+        if (wasBlockBroken && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockBroken) != 0)
+        {
+            HotHookArgs brokenArgs = new()
+            {
+                ActorSlot = dealerSlot,
+                TargetSlot = targetSlot,
+            };
+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockBroken, ref brokenArgs);
+            if (scratch.NeedsChoice)
+                return false;
+        }
+
+        if (unblockedDamage > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
+        {
+            HotHookArgs hpArgs = new()
+            {
+                TargetSlot = targetSlot,
+                Amount = unblockedDamage,
+            };
+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref hpArgs);
+        }
+
 
         // AfterDamageGiven hook (STS2 0.113.1 CreatureCmd.cs:470-473: runs BEFORE AfterDamageReceived)
         if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0)
@@ -599,10 +684,7 @@ internal static partial class HotCombatEngine
             };
             DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageGiven, ref givenArgs);
             if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
+                return false;
         }
 
         // AfterDamageReceived hook (STS2 0.113.1 CreatureCmd.cs:474-477: skipped when WasTargetKilled && originalTarget.IsDead
@@ -630,20 +712,29 @@ internal static partial class HotCombatEngine
             };
             DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageReceived, ref recvArgs);
             if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
+                return false;
         }
 
-        if (ostyDiedNow)
-            HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
+        return true;
+    }
 
-        if (!deferKill && (wasTargetKilled || GetCreatureRef(ref s, targetSlot).CurrentHp <= 0))
-            KillCreature(ref s, ref cold, rules, scratch, targetSlot, force: false, sourceCardDefId: cardDefId, sourceCardUid: cardUid);
-
-        t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-        return unblockedDamage;
+    /// <summary>群攻里攒下的伤害后钩子，按目标顺序派发（原版 CreatureCmd.Damage 的第二个循环）。</summary>
+    private static void FlushDeferredPostDamage(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        ReadOnlySpan<HotPostDamageRecord> records)
+    {
+        for (int i = 0; i < records.Length; i++)
+        {
+            if (!records[i].Valid)
+                continue;
+            HotPostDamageRecord rec = records[i];
+            rec.CardIdx = RefreshCardIdxByUid(in s, rec.CardIdx, rec.CardUid);
+            if (!RunPostDamageHooks(ref s, ref cold, rules, scratch, in rec))
+                return;
+        }
     }
 
     internal static int DamageAllEnemies(
@@ -984,6 +1075,8 @@ internal static partial class HotCombatEngine
                 if (targetCount == 0)
                     break;
 
+                Span<HotPostDamageRecord> postRecords = stackalloc HotPostDamageRecord[HotLimits.MaxEnemies];
+                int postCount = 0;
                 for (int t = 0; t < targetCount; t++)
                 {
                     if (scratch.NeedsChoice)
@@ -996,8 +1089,13 @@ internal static partial class HotCombatEngine
                     if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
                         continue;
                     cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
-                    DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true);
+                    DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true, deferPostHooks: true);
+                    if (t_lastDeferredPostDamage.Valid && postCount < postRecords.Length)
+                        postRecords[postCount++] = t_lastDeferredPostDamage;
                 }
+                // 原版 CreatureCmd.Damage：所有目标的伤害都结算完，再逐个派发伤害后钩子，最后 Kill。
+                if (!scratch.NeedsChoice)
+                    FlushDeferredPostDamage(ref s, ref cold, rules, scratch, postRecords[..postCount]);
                 for (int t = 0; t < targetCount; t++)
                 {
                     if (scratch.NeedsChoice)

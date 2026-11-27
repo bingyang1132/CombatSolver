@@ -867,6 +867,14 @@ internal static partial class HotCombatEngine
                     }
                 }
             }
+            else if (cardDef.Domain == HotCardDomain.Watcher)
+            {
+                // Watcher fork：观者牌自己在 AfterCardPlayed 里离开了打出区（发泄洗回抽牌堆）。原版 OnPlayWrapper 末尾的
+                // EnergyCost.AfterCardPlayedCleanup 不管牌在哪都会跑，「打出即失效」的费用修改照样清掉。
+                int movedIdx = FindCardIndexByUidAnyPile(in s, playCardUid);
+                if (movedIdx >= 0)
+                    HotCostModifiers.ExpireAfterPlay(ref s.Cards[movedIdx], ref cold);
+            }
         }
 
         // Watcher fork：牌离开了打出区，猛虎下山推迟的抽牌在这里抽。

@@ -4137,6 +4137,7 @@ internal static class HotMonsters
             or HotPowerId.SynchronizePower
             or HotPowerId.HyperbeamFocusDownPower
             or HotPowerId.FadePower
+            or HotPowerId.WatcherYangDexterityPower // Watcher fork：两仪的阳
             or HotPowerId.ChoBarbsPower;
 
     internal static void CreatureEscaped(ref CombatHotState s, HotRules rules, byte enemySlot)

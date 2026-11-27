@@ -3345,7 +3345,10 @@ internal static partial class HotCombatEngine
             or HotCustomCardId.Skewer
             or HotCustomCardId.Tempest
             or HotCustomCardId.Volley
-            or HotCustomCardId.Whirlwind;
+            or HotCustomCardId.Whirlwind
+            // Watcher fork：观者的 X 费牌（收集、聚能成刃）。
+            or HotCustomCardId.WatcherCollect
+            or HotCustomCardId.WatcherConjureBlade;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsStarCostXCard(HotCustomCardId cardId)

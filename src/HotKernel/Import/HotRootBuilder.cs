@@ -3050,6 +3050,20 @@ internal static partial class HotRootBuilder
             EnsureCanonicalCardDef(ModelDb.Card<WasteAway>());
             EnsureCanonicalCardDef(ModelDb.Card<Amnesia>());
 
+            // Watcher fork：观者局里「三选一 / 二选一」界面上的选项牌（许愿、形态药剂、画符）不在 TokenCardPool 里，
+            // 先登记，生成选项时才能按 ID 找到。只在观者局做，原版角色的规则表一点不变。
+            if (playerDomain == HotCardDomain.Watcher)
+            {
+                foreach (AbstractModel model in ModelDb.All)
+                {
+                    if (model is CardModel card && HotWatcher.IsChoiceOptionToken(card.Id.Entry)
+                        && string.Equals(card.GetType().Assembly.GetName().Name, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal))
+                    {
+                        EnsureCanonicalCardDef(card);
+                    }
+                }
+            }
+
             // Pre-register all 7 canonical STS2 0.113.1 afflictions and mid-combat-applied enchantments (Inky)
             // so mid-combat GetAfflictionDefId / GetEnchantmentDefId lookups never silently return 0.
             EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Bound>());

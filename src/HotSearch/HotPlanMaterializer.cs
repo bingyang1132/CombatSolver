@@ -869,7 +869,8 @@ internal static class HotPlanMaterializer
                     openPrompt.KiChantTopLimit,
                     contAllowedUids,
                     out int contOptionIndex,
-                    out _);
+                    out _,
+                    rawPileOrder: openPrompt.SortTokensByOption);
 
                 openPrompt.PickedUids.Add(sel.CardUidOrIndex);
                 openPrompt.PickedOptionIndices.Add(contOptionIndex);
@@ -924,7 +925,8 @@ internal static class HotPlanMaterializer
                 meta.KiChantTopLimit,
                 pendingAllowedUids,
                 out int optionIndex,
-                out int totalCandidates);
+                out int totalCandidates,
+                rawPileOrder: meta.SortTokensByOption);
 
             int resultIdx = result.Count;
             result.Add(new PlanCardChoice(
@@ -1601,7 +1603,8 @@ internal static class HotPlanMaterializer
         int kiChantTopLimit,
         ReadOnlySpan<ushort> allowedUids,
         out int optionIndex,
-        out int totalCandidateCount)
+        out int totalCandidateCount,
+        bool rawPileOrder = false)
     {
         optionIndex = -1;
         totalCandidateCount = 0;
@@ -1844,7 +1847,9 @@ internal static class HotPlanMaterializer
         }
 
         // STS2 0.113.1 CardSelectCmd.FromCombatPile sorts PileType.Draw stably by (x.Rarity, x).
-        if (pile == HotPileKind.Draw && candCount > 1)
+        // Watcher fork：观者的预见是 FromSimpleGrid（不排序），选项就是抽牌堆顶的原顺序。按排过序的顺序数同名牌的序号，
+        // 同名牌里有附魔 / 状态不同的时候会对应到另一张。
+        if (pile == HotPileKind.Draw && candCount > 1 && !rawPileOrder)
         {
             StableSortDrawCandidates(candidates[..candCount], in pausedState, pausedCold, rules);
         }
@@ -1890,7 +1895,8 @@ internal static class HotPlanMaterializer
         if (sourceCardId == HotCustomCardId.Abundance)
             return true;
 
-        if (sourceCardId is HotCustomCardId.Quasar or HotCustomCardId.Splash)
+        // Watcher fork：升级版许愿给的三张选项也是升级版。
+        if (sourceCardId is HotCustomCardId.Quasar or HotCustomCardId.Splash or HotCustomCardId.WatcherWish)
             return TryFindSourceCard(in stateBefore, in pausedState, action, sourceCardDefId, out HotCard played)
                 && played.UpgradeLevel > 0;
 

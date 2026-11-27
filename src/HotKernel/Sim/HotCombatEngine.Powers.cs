@@ -3665,6 +3665,7 @@ internal static partial class HotCombatEngine
             case HotPowerId.AnticipatePower:
             case HotPowerId.HelicalDartPower:
             case HotPowerId.FadePower:
+            case HotPowerId.WatcherYangDexterityPower: // Watcher fork：两仪的阳（YangDexterityPower : TemporaryDexterityPower）
                 baseStatPowerId = HotPowerId.DexterityPower;
                 retireSign = -1;
                 return true;
