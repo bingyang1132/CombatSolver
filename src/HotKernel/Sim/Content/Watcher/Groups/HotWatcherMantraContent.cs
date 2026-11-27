@@ -5,7 +5,13 @@ namespace CombatSolver.HotKernel;
 /// <summary>
 /// 观者内容组「真言」：获得真言的牌 / Power / 遗物，以及读真言累计的光辉。
 ///
-/// 布道（虔诚 +2、福音 +1）也在本组。布道在多人局还会加天罚；求解器只跑单人局，所以天罚保持拒绝。
+/// 布道（虔诚 +2、福音 +1）的内核语义也写在本组。布道在多人局还会加天罚；求解器只跑单人局，天罚保持拒绝。
+/// <b>布道和福音暂时不放行</b>：福音在 AfterDamageGiven 里加真言，满 10 会在攻击中途进入神格。原版
+/// CreatureCmd.Damage 打多个目标时，先把这一下对所有目标的伤害都结算完，再逐个派发 AfterDamageGiven；
+/// 内核的 ExecuteDealerAllEnemiesAttack 是每打一个目标就派发一次。于是供奉这类群攻打到一半进入神格时，
+/// 内核会让后面的目标吃 ×3，原版不会。整场压测里真的出现过（预测打死、实际剩 2 血）。
+/// 要主线把群攻改成原版的顺序；改好以后把 "WATCHER_PREACH", "GOSPEL_POWER" 加回名单。
+/// --focus WATCHER_PREACH 30 场 0 diff，负对照（真言 +1、完全格挡也给）都抓到，随机差分没走到这个顺序。
 ///
 /// 还没做（在本组）：天人形态（DevaPower 每个实例的计数存在 HotWatcherState.DevaInstances，导入要读 InternalData）。
 /// </summary>
@@ -15,7 +21,6 @@ internal static class HotWatcherMantraContent
     [
         "WATCHER_PROSTRATE", "WATCHER_WORSHIP", "WATCHER_PRAY", "WATCHER_DEVOTION", "DEVOTION_POWER",
         "WATCHER_BRILLIANCE", "DAMARU",
-        "WATCHER_PREACH", "GOSPEL_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)

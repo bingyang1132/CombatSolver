@@ -6,8 +6,14 @@ namespace CombatSolver.HotKernel;
 /// 观者内容组「姿态」：进出姿态的牌、姿态联动的 Power（猛虎下山、心灵堡垒、如水）、
 /// 泪滴吊坠盒、紫色莲花、仙馔密酒、形态药剂。
 ///
-/// 还没做（在本组）：发泄（自己洗回抽牌堆，要牌级 AfterCardPlayed 挂钩 HotWatcher.AfterCardPlayedCardLevel）、
-/// 宁静（休闲 Power 25）、渎神（回合终结 Power）、怒火中烧（Power）、形态药剂（二选一）。
+/// 渎神（回合终结）、怒火中烧（蓄怒）也在本组。
+///
+/// 还没做（在本组）：
+/// - 发泄：自己洗回抽牌堆，要牌级 AfterCardPlayed 挂钩。
+/// - 宁静：休闲 Power 的 ModifyDamageMultiplicative 对所有伤害都生效（不只有力攻击），而且要按乘法链里
+///   「当时」的伤害值算 floor(amount × 0.75)。内核的乘法这一轮只在有力伤害时派发，参数里也没有当时的伤害值，要主线改伤害计算。
+/// - 形态药剂：二选一的两张选择牌（进入冷静 / 进入愤怒）不在任何卡池里，建根时不会登记成牌，
+///   内核拿不到它们的 def，没法发 GeneratedCard 选择；要主线在建根时预先登记这两张。
 /// </summary>
 internal static class HotWatcherStanceContent
 {
@@ -18,6 +24,7 @@ internal static class HotWatcherStanceContent
         "WATCHER_RUSHDOWN", "RUSHDOWN_POWER", "WATCHER_MENTAL_FORTRESS", "MENTAL_FORTRESS_POWER",
         "WATCHER_LIKE_WATER", "LIKE_WATER_POWER", "WATCHER_CATACLYSM",
         "TEARDROP_LOCKET", "VIOLET_LOTUS", "AMBROSIA",
+        "WATCHER_BLASPHEMY", "END_TURN_DEATH_POWER", "WATCHER_SIMMERING_FURY", "SIMMERING_FURY_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -36,6 +43,14 @@ internal static class HotWatcherStanceContent
         cat.Card(HotCustomCardId.WatcherMentalFortress);
         cat.Card(HotCustomCardId.WatcherLikeWater);
         cat.Card(HotCustomCardId.WatcherCataclysm);
+        cat.Card(HotCustomCardId.WatcherBlasphemy);
+        cat.Card(HotCustomCardId.WatcherSimmeringFury);
+
+        // EndTurnDeathPower.AfterPlayerTurnStart：回合数和施加时不同 → 受到 99999 点 Unblockable | Unpowered 伤害，再移除。
+        // 回合开始主轮（HotWatcher.IsAfterPlayerTurnStartPower）。施加时记下的回合数见 TryPowerHook 的说明。
+        cat.Power(HotPowerId.WatcherEndTurnDeathPower, PowerType.Debuff, PowerStackType.Single, HotHookMask.AfterSideTurnStart);
+        // SimmeringFuryPower.AfterPlayerTurnStart：进入愤怒，抽 Amount 张，移除。回合开始主轮。
+        cat.Power(HotPowerId.WatcherSimmeringFuryPower, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterSideTurnStart, setupWeight: 4);
 
         // RushdownPower：只有 AfterCardChangedPiles（推迟的抽牌），在 HotWatcher.AfterPlayedCardLeftPlay 里处理。
         cat.Power(HotPowerId.WatcherRushdownPower, PowerType.Buff, PowerStackType.Counter, HotHookMask.None, setupWeight: 6);
@@ -71,6 +86,12 @@ internal static class HotWatcherStanceContent
                 return false;
             case HotCustomCardId.WatcherLikeWater:
                 ensurePower(HotPowerId.WatcherLikeWaterPower);
+                return false;
+            case HotCustomCardId.WatcherBlasphemy:
+                ensurePower(HotPowerId.WatcherEndTurnDeathPower);
+                return false;
+            case HotCustomCardId.WatcherSimmeringFury:
+                ensurePower(HotPowerId.WatcherSimmeringFuryPower);
                 return false;
             default:
                 return false;
@@ -158,6 +179,17 @@ internal static class HotWatcherStanceContent
                     HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherWrath);
                 return true;
 
+            case HotCustomCardId.WatcherBlasphemy:
+                // 先进入神格（+3 能量），再给自己回合终结（人工制品会挡掉它）。
+                HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherDivinity);
+                if (!scratch.NeedsChoice)
+                    HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherEndTurnDeathPower, 1);
+                return true;
+
+            case HotCustomCardId.WatcherSimmeringFury:
+                HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherSimmeringFuryPower, play.Var("MagicNumber"));
+                return true;
+
             default:
                 return false;
         }
@@ -180,6 +212,50 @@ internal static class HotWatcherStanceContent
             case HotPowerId.WatcherRushdownPower:
             case HotPowerId.WatcherMentalFortressPower:
                 return true;
+
+            case HotPowerId.WatcherEndTurnDeathPower:
+            {
+                // mod 在 AfterApplied 记下施加时的玩家回合数，回合开始时数字不同才触发。
+                // 这里不存回合数，直接触发：施加只会发生在打牌阶段或回合开始的自动打牌阶段，都在回合开始主轮之后，
+                // 所以主轮跑到它时一定已经是下一个玩家回合（额外回合也会让回合数 +1）。
+                if (hook != HotHookMask.AfterSideTurnStart || args.Side != HotCombatSide.Player || s.Powers[powerIdx].OwnerSlot != 0)
+                    return true;
+                ushort defId = s.Powers[powerIdx].PowerDefId;
+                HotCombatEngine.DealDamage(ref s, ref cold, rules, scratch, dealerSlot: 0xFF, targetSlot: 0, baseDamage: 99999,
+                    isPoweredAttack: false, isUnblockable: true);
+                if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s))
+                    return true;
+                int idx = HotCombatEngine.FindPowerIndex(in s, 0, defId);
+                if (idx >= 0)
+                {
+                    HotCombatEngine.RemovePowerAt(ref s, idx);
+                    s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+                }
+                return true;
+            }
+
+            case HotPowerId.WatcherSimmeringFuryPower:
+            {
+                // 进入愤怒 → 抽 Amount 张 → 移除自己。
+                if (hook != HotHookMask.AfterSideTurnStart || args.Side != HotCombatSide.Player || s.Powers[powerIdx].OwnerSlot != 0)
+                    return true;
+                ushort defId = s.Powers[powerIdx].PowerDefId;
+                int draws = s.Powers[powerIdx].Amount;
+                HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherWrath);
+                if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s))
+                    return true;
+                HotWatcherCards.Draw(ref s, ref cold, rules, scratch, draws);
+                if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s))
+                    return true;
+                int idx = HotCombatEngine.FindPowerIndex(in s, 0, defId);
+                if (idx >= 0)
+                {
+                    HotCombatEngine.RemovePowerAt(ref s, idx);
+                    s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+                }
+                return true;
+            }
+
             default:
                 return false;
         }
