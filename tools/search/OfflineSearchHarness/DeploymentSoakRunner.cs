@@ -263,8 +263,8 @@ internal static class DeploymentSoakRunner
                 default: throw new ArgumentException($"--soak-deploy 未知选项：{key}");
             }
         }
-        if (pool is not ("all" or "high-risk"))
-            throw new ArgumentException("--pool 只支持 all|high-risk。");
+        if (pool is not ("all" or "high-risk" or "watcher"))
+            throw new ArgumentException("--pool 只支持 all|high-risk|watcher。");
         if (profile is not ("Low" or "Medium" or "High" or "VeryHigh"))
             throw new ArgumentException("--profile 只支持 Low|Medium|High|VeryHigh。");
 
@@ -291,9 +291,14 @@ internal static class DeploymentSoakRunner
         };
         GameBootstrap.EnsureBootstrapped(loop, modOptions);
 
-        List<(string Tag, CombatSetupSpec Setup)> scenarios = pool == "high-risk"
-            ? BuildHighRiskSoakScenarios(fights, seed)
-            : BuildSoakScenarios(fights, seed);
+        List<(string Tag, CombatSetupSpec Setup)> scenarios = pool switch
+        {
+            "high-risk" => BuildHighRiskSoakScenarios(fights, seed),
+            // Watcher fork：观者局，卡组从已放行的观者内容里抽（和 --fuzz-combat --phase watcher 同一套生成器）。
+            "watcher" => WatcherFuzzScenarios.Generate(fights, seed, maxTurns: 30, mixVanilla: true, focus: [])
+                .Select(static s => (s.Tag, s.Setup)).ToList(),
+            _ => BuildSoakScenarios(fights, seed),
+        };
 
         int gen2Before = GC.CollectionCount(2);
         using MemorySampler memory = new(TimeSpan.FromMilliseconds(150));
