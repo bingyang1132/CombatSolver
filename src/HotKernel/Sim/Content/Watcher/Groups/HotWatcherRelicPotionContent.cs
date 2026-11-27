@@ -2,14 +2,33 @@ namespace CombatSolver.HotKernel;
 
 /// <summary>
 /// 观者内容组「其余遗物与药水」：圣水、两仪（阳 / 临时敏捷）、斗篷扣、陶瓷小鱼（战斗外加金币）、瓶装奇迹。
-/// 本组还没有放行任何内容。文件形状见 <see cref="HotWatcherCoreContent"/>。
+/// 文件形状见 <see cref="HotWatcherCoreContent"/>。
+///
+/// - 圣水：只有 BeforeCombatStart（往手里加 3 张奇迹），建根时早已发生，战斗中没有效果。
+/// - 斗篷扣：BeforeSideTurnEnd（自己这一方），手牌数 > 0 时获得「手牌数」点 Unpowered 格挡。和原版 CLOAK_CLASP 一样。
+/// - 陶瓷小鱼：AfterCardChangedPiles，牌从别的牌堆进入「牌组」时加 9 金币。战斗中没有任何东西会把牌放进牌组
+///   （原版只有拿牌、事件、商店、遗物拾取这些战斗外的入口；观者的牌也没有），所以战斗中没有效果。
+///   唯一贴边的是原版 PAELS_TOOTH 的 AfterCombatEnd 把牌放回牌组，那已经在战斗结束之后，内核本来也不模拟。
+/// - 瓶装奇迹：往手里加 2 张奇迹（CardPileCmd.AddGeneratedCardToCombat，手满进弃牌堆；不是 CreateWatcherCard，不预先升级）。
+///
+/// 还没做（在本组）：两仪。阳（YangDexterityPower）是原版 TemporaryDexterityPower 的子类，
+/// 施加时先加敏捷、回合结束退回；内核按 PowerId 列在 HotCombatEngine.TryGetTemporaryStatInfo 里，
+/// 要主线在那里把 WatcherYangDexterityPower 加到敏捷那一组（retireSign = -1），本组再写 BeforeCardPlayed。
 /// </summary>
 internal static class HotWatcherRelicPotionContent
 {
-    internal static readonly string[] Implemented = [];
+    internal static readonly string[] Implemented =
+    [
+        "HOLY_WATER", "CLOAK_CLASP_P", "CERAMIC_FISH_P", "BOTTLED_MIRACLE",
+    ];
 
     internal static void Register(HotWatcherCatalog cat)
     {
+        cat.Relic(HotRelicId.WatcherHolyWater, HotHookMask.None);
+        cat.Relic(HotRelicId.WatcherCloakClasp, HotHookMask.BeforeTurnEnd);
+        cat.Relic(HotRelicId.WatcherCeramicFish, HotHookMask.None);
+
+        cat.Potion(HotCustomPotionId.WatcherBottledMiracle);
     }
 
     internal static bool TryCompileCard(HotCustomCardId id, Func<HotPowerId, ushort> ensurePower, List<HotCardEffectOp> ops)
@@ -27,9 +46,45 @@ internal static class HotWatcherRelicPotionContent
 
     internal static bool TryRelicHook(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotHookMask hook, HotRelicId relicId, ref HotHookArgs args)
-        => false;
+    {
+        switch (relicId)
+        {
+            case HotRelicId.WatcherHolyWater:
+            case HotRelicId.WatcherCeramicFish:
+                return true;
+
+            case HotRelicId.WatcherCloakClasp:
+                if (hook == HotHookMask.BeforeTurnEnd && args.Side == HotCombatSide.Player && s.HandCount > 0)
+                    HotWatcher.GainUnpoweredBlock(ref s, ref cold, rules, scratch, s.HandCount);
+                return true;
+
+            default:
+                return false;
+        }
+    }
 
     internal static bool TryUsePotion(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotCustomPotionId potionId, int targetEnemySlot)
-        => false;
+    {
+        switch (potionId)
+        {
+            case HotCustomPotionId.WatcherBottledMiracle:
+            {
+                ushort defId = rules.GetCardDefId(HotCustomCardId.WatcherMiracle);
+                if (defId == 0)
+                    throw new InvalidOperationException("瓶装奇迹：奇迹没有登记进规则。");
+                for (int i = 0; i < 2; i++)
+                {
+                    if (scratch.NeedsChoice || HotCombatEngine.IsOverOrEnding(in s))
+                        return true;
+                    HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, defId, HotPileKind.Hand, dstOffset: -1,
+                        upgraded: false, createdByPlayer: true);
+                }
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
 }
