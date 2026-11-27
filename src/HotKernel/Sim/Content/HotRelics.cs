@@ -42,6 +42,12 @@ internal static class HotRelics
             : HotRelicCatalog.FindByEntry(def.Entry);
         if (relicId == HotRelicId.None)
             return;
+        // Watcher fork：观者遗物交给 HotWatcher。
+        if (HotWatcherIds.IsWatcherRelic(relicId))
+        {
+            HotWatcher.DispatchRelicHook(ref s, ref cold, rules, scratch, hook, relicId, ref args);
+            return;
+        }
 
         byte stateSlot = ar.StateSlot;
         bool hasState = stateSlot < s.RelicStateCount;

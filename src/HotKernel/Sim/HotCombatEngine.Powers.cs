@@ -176,7 +176,8 @@ internal static partial class HotCombatEngine
             or HotPowerId.SummonNextTurnPower
             or HotPowerId.ToolsOfTheTradePower
             or HotPowerId.TyrannyPower
-            or HotPowerId.YouAreMinePower;
+            or HotPowerId.YouAreMinePower
+            || HotWatcher.IsAfterPlayerTurnStartPower(pid); // Watcher fork
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsAfterPlayerTurnStartRelic(HotRelicId rid)
@@ -190,7 +191,8 @@ internal static partial class HotCombatEngine
             or HotRelicId.MrStruggles
             or HotRelicId.RoyalPoison
             or HotRelicId.ToastyMittens
-            or HotRelicId.VexingPuzzlebox;
+            or HotRelicId.VexingPuzzlebox
+            || HotWatcher.IsAfterPlayerTurnStartRelic(rid); // Watcher fork
 
     private static void DispatchHooksCore(
         ref CombatHotState s,
@@ -453,7 +455,7 @@ internal static partial class HotCombatEngine
             or HotHookMask.ShouldClearBlock;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int FindPowerOccurrenceIndex(in CombatHotState s, byte ownerSlot, ushort powerDefId, byte occ)
+    internal static int FindPowerOccurrenceIndex(in CombatHotState s, byte ownerSlot, ushort powerDefId, byte occ)
     {
         int seen = 0;
         int count = s.PowerCount;

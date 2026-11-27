@@ -3725,7 +3725,7 @@ internal static partial class HotCombatEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsEnemyIntendingToAttack(in CombatHotState s, HotRules rules, int enemySlot)
+    internal static bool IsEnemyIntendingToAttack(in CombatHotState s, HotRules rules, int enemySlot)
     {
         if (!IsValidEnemyTarget(in s, enemySlot))
             return false;

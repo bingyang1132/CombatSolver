@@ -57,6 +57,9 @@ internal static partial class VanillaRootGate
 
         foreach (Creature escaped in state.EscapedCreatures)
             CheckCreature(escaped);
+
+        // Watcher fork：观者局的额外检查。
+        WatcherAdmission.ValidateWatcherCombat(state);
     }
 
     private static void CheckCreature(Creature creature)

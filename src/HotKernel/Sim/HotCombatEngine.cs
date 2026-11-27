@@ -683,7 +683,8 @@ internal static partial class HotCombatEngine
                     && (s.Osty.Flags & HotCreatureFlags.Alive) != 0;
 
             default:
-                return true;
+                // Watcher fork：观者牌自己的「能不能打」条件。
+                return def.Domain != HotCardDomain.Watcher || HotWatcher.IsCardPlayable(in s, def, rules);
         }
     }
 

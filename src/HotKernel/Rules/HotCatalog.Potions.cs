@@ -41,6 +41,7 @@ internal static class HotPotionCatalog
     private static HotPotionCatalogEntry[] BuildById()
     {
         HotPotionCatalogEntry[] arr = new HotPotionCatalogEntry[(int)HotCustomPotionId.Count];
+        HotWatcher.AddPotions(arr); // Watcher fork（先填，原版条目不会覆盖观者编号）
         arr[(int)HotCustomPotionId.Ambergris] = new(HotCustomPotionId.Ambergris, "AMBERGRIS", false, true, false, 9, false, false, true);
         arr[(int)HotCustomPotionId.Ashwater] = new(HotCustomPotionId.Ashwater, "ASHWATER", false, false, false, 9, false, false, true);
         arr[(int)HotCustomPotionId.AttackPotion] = new(HotCustomPotionId.AttackPotion, "ATTACK_POTION", false, false, true, 9, false, false, true);

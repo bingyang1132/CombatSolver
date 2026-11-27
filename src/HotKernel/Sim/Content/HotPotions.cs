@@ -157,6 +157,13 @@ internal static class HotPotions
         HotPotionDef def,
         int targetEnemySlot)
     {
+        // Watcher fork：观者药水交给 HotWatcher。
+        if (HotWatcherIds.IsWatcherPotion(potionId))
+        {
+            HotWatcher.UsePotion(ref s, ref cold, rules, scratch, potionId, targetEnemySlot);
+            return;
+        }
+
         byte enemyCreatureSlot = targetEnemySlot >= 0 && targetEnemySlot < s.EnemyCount
             ? (byte)(3 + targetEnemySlot)
             : (byte)0xFF;

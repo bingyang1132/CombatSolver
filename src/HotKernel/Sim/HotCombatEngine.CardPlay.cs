@@ -542,6 +542,8 @@ internal static partial class HotCombatEngine
             {
                 s.Counters[(int)HotCounterSlot.PowerPlayStartsThisTurn]++;
             }
+            // Watcher fork：记下「最近一次开始打出的牌」（原版 CardPlaysStarted 每次都记一条）。
+            HotWatcher.OnCardPlayStarted(ref s, playCardUid, cardDef.Type, playIndex, playCount);
 
             if (cardDef.CardId == HotCustomCardId.BrightestFlame && curPlayIdx >= 0)
                 s.BrightestFlameMaxHpSpent += GetNamedVarInt(in s.Cards[curPlayIdx], cardDef, "MaxHp", 2);
@@ -858,6 +860,10 @@ internal static partial class HotCombatEngine
                 }
             }
         }
+
+        // Watcher fork：牌离开了打出区，猛虎下山推迟的抽牌在这里抽。
+        if (s.Watcher.RushdownPendingDraws != 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+            HotWatcher.AfterPlayedCardLeftPlay(ref s, ref cold, rules, scratch, removedFromCombat: resultPile == ResultPileRemoveFromCombat);
 
         return true;
     }
@@ -1288,6 +1294,12 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.MythicForm:
             case HotCustomCardId.VoidForm:
                 card.LocalKeywordsMask &= ~HotCardKeywordMask.Ethereal;
+                break;
+
+            default:
+                // Watcher fork：观者牌升级时加 / 去的关键词。
+                if (HotWatcherIds.IsWatcherCard(cardId))
+                    HotWatcher.ApplyUpgradeKeywords(ref card, cardId);
                 break;
         }
     }

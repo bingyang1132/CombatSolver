@@ -327,6 +327,7 @@ internal static class CombatDiffFuzzer
         int maxTurns = 8;
         string repoRoot = ResolveRepoRoot();
         string dumpDir = Path.Combine(repoRoot, ".local", "fuzz-failures");
+        List<string> focus = [];
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -341,11 +342,13 @@ internal static class CombatDiffFuzzer
                 case "--phase": phase = NextVal().ToLowerInvariant(); break;
                 case "--max-turns": maxTurns = Math.Max(1, int.Parse(NextVal())); break;
                 case "--dump-dir": dumpDir = Path.GetFullPath(NextVal()); break;
+                // Watcher fork：每场都塞进这些内容（逗号分隔的模型 ID），只对 watcher / watcher-pure 阶段有效。
+                case "--focus": focus.AddRange(NextVal().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
                 default: throw new ArgumentException($"--fuzz-combat 未知选项：{key}");
             }
         }
-        if (phase is not ("all" or "sweep" or "synergy" or "high-risk"))
-            throw new ArgumentException("--phase 只支持 all|sweep|synergy|high-risk。");
+        if (phase is not ("all" or "sweep" or "synergy" or "high-risk" or "watcher" or "watcher-pure"))
+            throw new ArgumentException("--phase 只支持 all|sweep|synergy|high-risk|watcher|watcher-pure。");
 
         Directory.CreateDirectory(dumpDir);
 
@@ -359,7 +362,9 @@ internal static class CombatDiffFuzzer
         MainLoopContext loop = new();
         GameBootstrap.EnsureBootstrapped(loop);
 
-        List<FuzzScenarioSpec> scenarios = FuzzScenarioGenerator.Generate(fights, seed, phase, maxTurns);
+        List<FuzzScenarioSpec> scenarios = phase is "watcher" or "watcher-pure"
+            ? WatcherFuzzScenarios.Generate(fights, seed, maxTurns, mixVanilla: phase == "watcher", focus)
+            : FuzzScenarioGenerator.Generate(fights, seed, phase, maxTurns);
         CoverageTracker coverage = new();
         Dictionary<string, BucketRecord> buckets = new(StringComparer.Ordinal);
         HotExecScratch scratch = new();

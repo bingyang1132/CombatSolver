@@ -378,6 +378,8 @@ internal static partial class HotCombatEngine
         // AfterFlush hooks (Bookmark reduces a retained card's cost by 1 until played; runs after
         // SlumberingEssence + Hand Flush and before EndOfTurnCleanup clears SingleTurnRetain).
         HotRelics.OnAfterFlush(ref s, ref cold, rules);
+        // Watcher fork：观者挂在 Hook.AfterFlush 之后的保留成长与确立基础。
+        HotWatcher.OnAfterFlush(ref s, ref cold, rules, retainWholeHand);
 
         RunPlayerCardsEndOfTurnCleanup(ref s, ref cold);
 
@@ -898,6 +900,19 @@ internal static partial class HotCombatEngine
                 }
             }
 
+            // Watcher fork：观者挂在 Hook.BeforeHandDraw 之后的补丁（先见之明预见、冥想延后回手）。
+            if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+            {
+                HotWatcher.AfterBeforeHandDraw(ref s, ref cold, rules, scratch);
+                if (scratch.NeedsChoice)
+                {
+                    RestoreHistoryCourseUidOnChoicePause(ref s, hasPrevHc, prevHcUid);
+                    return;
+                }
+                if (CheckWinCondition(ref s, rules))
+                    return;
+            }
+
             // ModifyHandDraw + Turn 1 Imbued/Innate ordering + Opening Hand Draw
             int baseDraw = rules.BaseHandDraw > 0
                 ? rules.BaseHandDraw
@@ -1377,7 +1392,8 @@ internal static partial class HotCombatEngine
                 or HotPowerId.LightningRodPower
                 or HotPowerId.RadiancePower
                 or HotPowerId.SpinnerPower
-                or HotPowerId.StarNextTurnPower)
+                or HotPowerId.StarNextTurnPower
+                || HotWatcher.IsAfterEnergyResetPower(pid)) // Watcher fork
             {
                 snapDefIds[snapCount++] = p.PowerDefId;
             }
@@ -1451,6 +1467,12 @@ internal static partial class HotCombatEngine
                     }
                     break;
                 }
+
+                default:
+                    // Watcher fork：天人形态、能量降低。
+                    if (HotWatcher.IsAfterEnergyResetPower(pid))
+                        HotWatcher.HandleAfterEnergyReset(ref s, ref cold, rules, scratch, idx);
+                    break;
             }
         }
 

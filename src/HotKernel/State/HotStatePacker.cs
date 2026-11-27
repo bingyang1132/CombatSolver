@@ -55,6 +55,7 @@ internal static unsafe class HotStatePacker
 
         s.Fool.Pad0 = 0;
         s.Fool.Pad1 = 0;
+        HotWatcherState.ZeroPadding(ref s.Watcher);
 
         for (int i = 0; i < HotLimits.MaxRngStreams; i++)
             s.Rng[i].Pad = 0;
@@ -128,7 +129,8 @@ internal static unsafe class HotStatePacker
             || s.HistoryCourseUid != 0
             || s.Fool.FirstPlayCardUid[0] != 0
             || s.Fool.FirstPlayCardUid[1] != 0
-            || s.Fool.FirstPlayCardUid[2] != 0;
+            || s.Fool.FirstPlayCardUid[2] != 0
+            || HotWatcherState.HasAnyUid(in s.Watcher);
 
         if (!anyRef)
         {
@@ -222,6 +224,11 @@ internal static unsafe class HotStatePacker
         for (int i = 0; i < powerCount; i++)
             s.Powers[i].AuxCardUid = LookupMappedUid(remap, mapCount, s.Powers[i].AuxCardUid);
 
+        // Watcher fork：观者隐藏状态里记着的牌。
+        s.Watcher.LastPlayedUid = LookupMappedUid(remap, mapCount, s.Watcher.LastPlayedUid);
+        for (int i = 0; i < s.Watcher.DeferredRetainCount && i < HotWatcherState.MaxDeferredRetain; i++)
+            s.Watcher.DeferredRetainUids[i] = LookupMappedUid(remap, mapCount, s.Watcher.DeferredRetainUids[i]);
+
         if (cold != null)
         {
             cold = RemapColdSidecar(cold, remap, mapCount);
@@ -248,6 +255,8 @@ internal static unsafe class HotStatePacker
     private static bool HasCardUidReference(in CombatHotState s, HotColdSidecar? cold, int powerCount, ushort uid)
     {
         if (s.HistoryCourseUid == uid)
+            return true;
+        if (HotWatcherState.ReferencesUid(in s.Watcher, uid))
             return true;
 
         ReadOnlySpan<ushort> firstPlayUids = MemoryMarshal.CreateReadOnlySpan(

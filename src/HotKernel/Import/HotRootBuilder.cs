@@ -420,6 +420,9 @@ internal static partial class HotRootBuilder
         hot.PowerCount = (byte)powerCursor;
         hot.NextCardUid = nextCardUid;
 
+        // Watcher fork：观者的隐藏状态（上一张打出的牌、冥想延后回手、猛虎下山推迟的抽牌）。
+        HotWatcherImport.CaptureState(state, player, ref hot, cardToUid);
+
         // Combat history counters & melodies
         CaptureLiveHistoryAndMelodies(state, player, ref hot);
         if (hot.Counters[(int)HotCounterSlot.ShivPlaysFinishedThisTurn] > 0)
@@ -1536,6 +1539,9 @@ internal static partial class HotRootBuilder
                 break;
             }
         }
+
+        // Watcher fork：观者 Power 的隐藏字段（观者状态的真言累计等）。
+        HotWatcherImport.CapturePowerAux(power, ref aux0, ref aux1);
 
         return new HotPower
         {
@@ -3100,7 +3106,9 @@ internal static partial class HotRootBuilder
             List<ushort> potionPool = [];
             foreach (PotionModel potion in unlockedPotions)
             {
-                if (potion.GetType().Assembly != typeof(AbstractModel).Assembly)
+                // Watcher fork：观者药水也在观者的药水池里，少了它们随机药水的 RNG 就对不上。
+                if (potion.GetType().Assembly != typeof(AbstractModel).Assembly
+                    && !string.Equals(potion.GetType().Assembly.GetName().Name, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal))
                     continue;
                 HotCustomPotionId pid = HotPotionCatalog.FindByEntry(potion.Id.Entry);
                 if (pid == HotCustomPotionId.None)

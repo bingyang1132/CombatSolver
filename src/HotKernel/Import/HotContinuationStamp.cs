@@ -299,6 +299,9 @@ internal static class HotContinuationStamp
         if ((state.CombatFlags & HotCombatFlags.EncounterGoldForfeited) != 0)
             text.Append(";encounter_gold_forfeited=1");
 
+        // Watcher fork：观者局才有的一节（真言累计、上一张牌、冥想延后、猛虎下山推迟、天人形态实例）。
+        HotWatcherImport.AppendStamp(text, in state, rules);
+
         return text.ToString();
     }
 

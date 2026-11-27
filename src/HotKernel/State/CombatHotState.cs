@@ -5,7 +5,7 @@ namespace CombatSolver.HotKernel;
 [StructLayout(LayoutKind.Sequential)]
 internal struct CombatHotState
 {
-    public const int FixedCoreSize = 1128;
+    public const int FixedCoreSize = 1192;
 
     // 0..16 (align 8)
     public ulong ActiveHookMask;
@@ -96,17 +96,20 @@ internal struct CombatHotState
     // 1080..1128 (48 B)
     public HotCard HistoryCourseCard;
 
-    // ---- Dynamic packed tail starts at offset 1128 ----
-    // 1128..2152 (16 x 64 B = 1,024 B)
+    // 1128..1192 (64 B) Watcher fork：观者的隐藏状态，原版角色全是 0。见 HotWatcherState.cs。
+    public HotWatcherState Watcher;
+
+    // ---- Dynamic packed tail starts at offset 1192 ----
+    // 1192..2216 (16 x 64 B = 1,024 B)
     public HotEnemy16 Enemies;
 
-    // 2152..4456 (96 x 24 B = 2,304 B)
+    // 2216..4520 (96 x 24 B = 2,304 B)
     public HotPower96 Powers;
 
-    // 4456..4968 (64 x 8 B = 512 B)
+    // 4520..5032 (64 x 8 B = 512 B)
     public HotRelicState64 RelicStates;
 
-    // 4968..17256 (256 x 48 B = 12,288 B)
+    // 5032..17320 (256 x 48 B = 12,288 B)
     public HotCard256 Cards;
 
     public readonly int TotalCardCount => HandCount + DrawCount + DiscardCount + ExhaustCount + PlayCount;
@@ -128,6 +131,7 @@ internal struct CombatHotState
         AssertEq(sizeof(HotRelicState), 8, nameof(HotRelicState));
         AssertEq(sizeof(HotOrb), 8, nameof(HotOrb));
         AssertEq(sizeof(HotFoolState), 80, nameof(HotFoolState));
+        AssertEq(sizeof(HotWatcherState), 64, nameof(HotWatcherState));
 
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(ActiveHookMask)), 0, "Offset.ActiveHookMask");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Player)), 80, "Offset.Player");
@@ -144,13 +148,14 @@ internal struct CombatHotState
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Fool)), 984, "Offset.Fool");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(ActiveEnemyRoster)), 1064, "Offset.ActiveEnemyRoster");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(HistoryCourseCard)), 1080, "Offset.HistoryCourseCard");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Watcher)), 1128, "Offset.Watcher");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Enemies)), FixedCoreSize, "Offset.Enemies");
-        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Powers)), 2152, "Offset.Powers");
-        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(RelicStates)), 4456, "Offset.RelicStates");
-        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Cards)), 4968, "Offset.Cards");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Powers)), 2216, "Offset.Powers");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(RelicStates)), 4520, "Offset.RelicStates");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Cards)), 5032, "Offset.Cards");
 
         int totalSize = sizeof(CombatHotState);
-        AssertEq(totalSize, 17256, nameof(CombatHotState));
+        AssertEq(totalSize, 17320, nameof(CombatHotState));
         AssertEq(totalSize, HotLimits.MaxPackedStateBytes, nameof(HotLimits.MaxPackedStateBytes));
         if (FixedCoreSize % 8 != 0)
             throw new InvalidOperationException("FixedCoreSize must be 8-byte aligned.");

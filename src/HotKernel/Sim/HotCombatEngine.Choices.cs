@@ -457,6 +457,8 @@ internal static partial class HotCombatEngine
             return false;
         if (s.HistoryCourseUid == uid)
             return true;
+        if (HotWatcherState.ReferencesUid(in s.Watcher, uid))
+            return true;
         if (s.Fool.FirstPlayCardUid[0] == uid
             || s.Fool.FirstPlayCardUid[1] == uid
             || s.Fool.FirstPlayCardUid[2] == uid)
