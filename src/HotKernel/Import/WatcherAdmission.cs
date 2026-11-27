@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
 
 namespace CombatSolver.HotKernel;
@@ -39,7 +40,7 @@ internal static class WatcherAdmission
     /// 还要算「间接」的：无色牌池里有 DISCOVERY / ALCHEMIZE，其他角色牌池里有 INFERNAL_BLADE / WHITE_NOISE 之类，
     /// 塔罗池里有 THE_LOVERS，所以从这几个池子随机拿牌的内容也一起拒绝（读 <c>CombatColorlessPool</c> /
     /// <c>UnlockedColorlessCardPool</c> / <c>OtherCharacterCardPool</c> / <c>TarotCardPool</c> 的地方）。
-    /// 只有观者卡池全部实现（<see cref="HotWatcher.CardPoolComplete"/>）以后才放开。
+    /// 只有这一场里「战斗中能随机拿到的观者牌」全部实现了才放开（<see cref="FindUnimplementedCombatPoolCards"/>）。
     /// </summary>
     public static readonly FrozenSet<string> CharacterPoolGeneratorEntries = BuildGeneratorEntries();
 
@@ -95,6 +96,17 @@ internal static class WatcherAdmission
         return set.ToFrozenSet(StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// 内核里会从药水池随机生成药水的原版内容（读 <c>UnlockedPotionPool</c> 的只有这两处：炼金术、熵之酿）。
+    /// 观者局的药水池里有观者药水，没实现的观者药水一样会被摇到，所以观者药水没写全时也要拒绝。
+    /// 它们同时在 <see cref="CharacterPoolGeneratorEntries"/> 里（摇到攻击 / 技能 / 能力药水就会从观者卡池拿牌）。
+    /// </summary>
+    public static readonly FrozenSet<string> RandomPotionGeneratorEntries = new[]
+    {
+        HotCardCatalog.Get(HotCustomCardId.Alchemize).Entry,
+        HotPotionCatalog.Get(HotCustomPotionId.EntropicBrew).Entry,
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     public static bool IsAdmitted(AbstractModel model)
     {
         Type type = model.GetType();
@@ -114,6 +126,8 @@ internal static class WatcherAdmission
             return $"观者 mod 的版本没有核对过（需要 {VerifiedWatcherVersion}，SHA256 {VerifiedWatcherDllSha256[..12]}…），"
                 + $"{type.Name} 暂不支持";
         }
+        if (BrokenOnThisGameVersion.Contains(model.Id.Entry))
+            return $"观者内容 {model.Id.Entry}（{type.Name}）在当前游戏版本上打出会抛 MissingMethodException（CardModel.UpgradeInternal()），不支持";
         return $"观者内容 {model.Id.Entry}（{type.Name}）还没有实现";
     }
 
@@ -185,12 +199,43 @@ internal static class WatcherAdmission
         c.Total++;
         c.LogSubjects.Add(logSubject);
         if (c.Lines.Count < MaxListedBlockers)
-            c.Lines.Add(SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」还不支持"));
+        {
+            c.Lines.Add(BrokenOnThisGameVersion.Contains(model.Id.Entry)
+                ? SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」在当前游戏版本上一打出就会出错，求解器不支持")
+                : SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」还不支持"));
+        }
     }
 
-    private static void RejectGeneratorModel(AbstractModel model, string scope)
+    /// <summary>
+    /// 在当前游戏版本（0.114）上一打出就抛异常的观者内容。观者 0.10.20 是对着旧版游戏编的，
+    /// 这几张牌的 OnPlay 里调了 <c>CardModel.UpgradeInternal()</c>（无参），0.114 里它变成了 <c>UpgradeInternal(bool silent = false)</c>，
+    /// 运行时 JIT 这个方法就报 MissingMethodException，整个 OnPlay 一步都不执行，异常一路抛出动作队列。
+    /// 结果没法预测，所以不实现，保持拒绝。证据：离线宿主打出许愿时真实那一侧报的就是这个异常；
+    /// 把 Watcher.dll 的全部 MemberRef 对着 0.114 的 sts2.dll 解析一遍，解析不了的只有这一个方法，调用它的只有这两张牌。
+    /// </summary>
+    internal static readonly FrozenSet<string> BrokenOnThisGameVersion =
+        new[] { "WATCHER_WISH_P", "WATCHER_LESSON_LEARNED" }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static void RejectPotionGeneratorModel(AbstractModel model, string scope, string missing)
     {
-        string logSubject = $"{model.Id.Entry} 会从观者卡池随机拿牌，观者卡池还没有全部实现，暂不支持";
+        string logSubject = $"{model.Id.Entry} 会随机生成药水，药水池里的观者药水还没有全部实现（{missing}），暂不支持";
+        BlockerCollector? c = t_collector;
+        if (c == null)
+            throw new IncompatibleGameplayModException(WatcherAssemblyName, WatcherAssemblyName, logSubject, scope);
+        if (!c.Seen.Add(model.Id.Entry))
+            return;
+        c.Total++;
+        c.LogSubjects.Add(logSubject);
+        if (c.Lines.Count < MaxListedBlockers)
+        {
+            c.Lines.Add(SolverText.Format(
+                $"{DescribeKind(model, scope)}「{DisplayName(model)}」会随机生成药水，观者的药水还没有全部支持"));
+        }
+    }
+
+    private static void RejectGeneratorModel(AbstractModel model, string scope, string missing)
+    {
+        string logSubject = $"{model.Id.Entry} 会从观者卡池随机拿牌，战斗中能拿到的观者牌还没有全部实现（{missing}），暂不支持";
         BlockerCollector? c = t_collector;
         if (c == null)
             throw new IncompatibleGameplayModException(WatcherAssemblyName, WatcherAssemblyName, logSubject, scope);
@@ -261,37 +306,76 @@ internal static class WatcherAdmission
     }
 
     /// <summary>
-    /// 观者局的额外检查（模型逐个放行之后再跑）：卡池没写全时，拒绝会从观者卡池随机拿牌的原版内容。
+    /// 观者局的额外检查（模型逐个放行之后再跑）：
+    /// - 这一场「战斗中能随机拿到的观者牌」没有全部实现时，拒绝会从观者卡池随机拿牌的原版内容；
+    /// - 药水池里的观者药水没有全部实现时，拒绝会随机生成药水的原版内容。
     /// </summary>
     public static void ValidateWatcherCombat(CombatState state)
     {
-        if (HotWatcher.CardPoolComplete)
-            return;
         foreach (Player player in state.Players)
         {
             if (!string.Equals(player.Character.Id.Entry, WatcherCharacterEntry, StringComparison.Ordinal))
                 continue;
 
+            string[] missingCards = FindUnimplementedCombatPoolCards(player, state.RunState.CardMultiplayerConstraint);
+            string[] missingPotions = FindUnimplementedPoolPotions(player);
+            if (missingCards.Length == 0 && missingPotions.Length == 0)
+                continue;
+            string cardList = string.Join(",", missingCards);
+            string potionList = string.Join(",", missingPotions);
+
+            void Check(AbstractModel? model, string scope)
+            {
+                if (model == null)
+                    return;
+                string entry = model.Id.Entry;
+                if (missingCards.Length > 0 && CharacterPoolGeneratorEntries.Contains(entry))
+                    RejectGeneratorModel(model, scope, cardList);
+                else if (missingPotions.Length > 0 && RandomPotionGeneratorEntries.Contains(entry))
+                    RejectPotionGeneratorModel(model, scope, potionList);
+            }
+
             foreach (RelicModel relic in player.Relics)
-                RejectGenerator(relic, "relic");
+                Check(relic, "relic");
             for (int slot = 0; slot < player.PotionSlots.Count; slot++)
-                RejectGenerator(player.GetPotionAtSlotIndex(slot), "potion");
+                Check(player.GetPotionAtSlotIndex(slot), "potion");
             if (player.PlayerCombatState is { } pcs)
             {
                 foreach (CardModel card in pcs.AllCards)
-                    RejectGenerator(card, "card");
+                    Check(card, "card");
             }
             foreach (PowerModel power in player.Creature.Powers)
-                RejectGenerator(power, "power");
+                Check(power, "power");
         }
     }
 
-    private static void RejectGenerator(AbstractModel? model, string scope)
+    /// <summary>
+    /// 战斗中能随机拿到、但还没实现的观者牌。范围和内核建规则时的本角色牌池一样
+    /// （<c>CardFactory.FilterForCombat</c> + 单人 / 多人限制：去掉基础、远古、事件稀有度和 CanBeGeneratedInCombat = false 的牌），
+    /// 不再按 FilterForRun 去掉更多，宁可多拒。变化（Transform）的候选是这个集合的子集（只留普通 / 罕见 / 稀有）。
+    /// 原版其他角色卡池、无色、塔罗池里的牌都由内核实现，读它们的「间接」生成只差观者这一块。
+    /// </summary>
+    internal static string[] FindUnimplementedCombatPoolCards(Player player, MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint mpConstraint)
     {
-        if (model == null || !CharacterPoolGeneratorEntries.Contains(model.Id.Entry))
-            return;
-        RejectGeneratorModel(model, scope);
+        IEnumerable<CardModel> pool = HotImportSupport.FilterForCombatAndPlayerCount(
+            player.Character.CardPool.GetUnlockedCards(player.UnlockState, mpConstraint), mpConstraint);
+        return pool
+            .Where(static c => !HotWatcher.ImplementedEntries.Contains(c.Id.Entry))
+            .Select(static c => c.Id.Entry)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
     }
+
+    /// <summary>这一场药水池（<c>PotionFactory.GetPotionOptions</c>）里还没实现的观者药水。</summary>
+    internal static string[] FindUnimplementedPoolPotions(Player player)
+        => PotionFactory.GetPotionOptions(player)
+            .Where(static p => string.Equals(p.GetType().Assembly.GetName().Name, WatcherAssemblyName, StringComparison.Ordinal)
+                && !HotWatcher.ImplementedEntries.Contains(p.Id.Entry))
+            .Select(static p => p.Id.Entry)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
 
     private static bool IsVerifiedAssembly(Assembly assembly)
     {

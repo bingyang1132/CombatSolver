@@ -2,6 +2,7 @@ using CombatSolver;
 using CombatSolver.HotKernel;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -56,7 +57,15 @@ internal static class WatcherAdmissionCheck
         // 1. 全是放行内容：要能建根。
         failures += Expect("only-implemented", loop, Setup([], null, []), expectBlockers: 0);
 
-        // 2. 没实现的牌 × 3（每张塞两份，只该报一次）+ 没实现的遗物 + DISCOVERY。
+        // 战斗中能随机拿到的观者牌有没有写全（全部解锁、单人局）；写全了 DISCOVERY 这类原版生成牌就该放行。
+        bool poolIncomplete = CardFactory.FilterForCombat(watcher.CardPool.AllCards)
+            .Any(c => c.MultiplayerConstraint != CardMultiplayerConstraint.MultiplayerOnly
+                && !HotWatcher.ImplementedEntries.Contains(c.Id.Entry));
+        bool potionsIncomplete = ModelDb.AllPotions
+            .Any(p => p.GetType().Assembly == watcher.GetType().Assembly && !HotWatcher.ImplementedEntries.Contains(p.Id.Entry));
+        Console.WriteLine($"[check-watcher-admission] watcher combat pool complete={!poolIncomplete}, watcher potions complete={!potionsIncomplete}");
+
+        // 2. 没实现的牌 × 3（每张塞两份，只该报一次）+ 没实现的遗物 + DISCOVERY + ALCHEMIZE。
         List<CardInjectionSpec> cards = [];
         foreach (string c in missingCards)
         {
@@ -64,8 +73,16 @@ internal static class WatcherAdmissionCheck
             cards.Add(new CardInjectionSpec(c, 1));
         }
         cards.Add(new CardInjectionSpec("DISCOVERY", 0));
-        int expected = missingCards.Length + 1 + (missingRelic != null ? 1 : 0);
+        cards.Add(new CardInjectionSpec("ALCHEMIZE", 0));
+        int expected = missingCards.Length + (missingRelic != null ? 1 : 0)
+            + (poolIncomplete ? 1 : 0)
+            + (poolIncomplete || potionsIncomplete ? 1 : 0);
         failures += Expect("missing-content", loop, Setup(cards, missingRelic, []), expectBlockers: expected);
+
+        // 3. 只放原版生成内容：卡池 / 药水写全了就要能建根，没写全就要被拒。
+        failures += Expect("vanilla-generators", loop,
+            Setup([new CardInjectionSpec("DISCOVERY", 0), new CardInjectionSpec("ALCHEMIZE", 0)], "BIG_HAT", ["ATTACK_POTION", "ENTROPIC_BREW"]),
+            expectBlockers: poolIncomplete ? 5 : potionsIncomplete ? 2 : 0);
 
         Console.WriteLine(failures == 0 ? "[check-watcher-admission] PASS" : $"[check-watcher-admission] FAIL x{failures}");
         return failures == 0 ? 0 : 1;

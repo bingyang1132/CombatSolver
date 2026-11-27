@@ -1167,6 +1167,50 @@ internal static partial class HotCombatEngine
         FireAfterCardExhausted(ref s, ref cold, rules, scratch, dstIdx, causedByEthereal);
     }
 
+    /// <summary>
+    /// Watcher fork：对一张已经移出战斗的牌调 <c>CardCmd.Exhaust</c>（通晓万物打完能力牌以后就是这样）。
+    /// 原版里 <c>CardPileCmd.Add</c> 看到 <c>HasBeenRemovedFromState</c> 直接失败，牌不进消耗堆；
+    /// 但 <c>CardCmd.Exhaust</c> 不看结果，照样记一条 <c>History.CardExhausted</c>、派发 <c>AfterCardExhausted</c>。
+    /// 牌已经不是监听者了，所以没有牌自己的消耗效果；其他监听者拿到的牌下标是 -1。
+    /// </summary>
+    internal static void FireExhaustOfRemovedCard(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        ushort cardUid,
+        ushort cardDefId)
+    {
+        if (IsOverOrEnding(in s) || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+            return;
+        s.Counters[(int)HotCounterSlot.CardsExhaustedThisTurn]++;
+        s.Counters[(int)HotCounterSlot.HistoryCardsExhausted]++;
+
+        if (rules.GetCardDefId(HotCustomCardId.Midnight) != 0)
+        {
+            int total = s.TotalCardCount;
+            for (int c = 0; c < total; c++)
+            {
+                ushort cid = s.Cards[c].CardDefId;
+                if (cid < rules.Cards.Length && rules.Cards[cid].CardId == HotCustomCardId.Midnight)
+                    CostAddThisCombat(ref s.Cards[c], ref cold, -1);
+            }
+        }
+
+        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterCardExhausted) != 0)
+        {
+            HotHookArgs exhArgs = new()
+            {
+                ActorSlot = 0,
+                CardIdx = -1,
+                CardUid = cardUid,
+                CardDefId = cardDefId,
+                CausedByEthereal = false,
+            };
+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardExhausted, ref exhArgs);
+        }
+    }
+
     private static void FireAfterCardExhausted(
         ref CombatHotState s,
         ref HotColdSidecar? cold,

@@ -27,6 +27,7 @@ internal static class HotWatcherGenerateContent
         "WATCHER_MASTER_REALITY", "MASTER_REALITY_POWER",
         "WATCHER_ALPHA", "WATCHER_BETA", "WATCHER_OMEGA", "OMEGA_POWER",
         "WATCHER_CONJURE_BLADE", "WATCHER_EXPUNGER",
+        "WATCHER_FOREIGN_INFLUENCE",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -349,8 +350,8 @@ internal static class HotWatcherGenerateContent
     /// 升级版只是让选中的牌本回合免费（不升级）；选中的牌加进手牌（之后掌控现实的钩子照常升级）。
     /// 候选和原版 SPLASH 一样，只多了「不是衍生牌」这一条。
     ///
-    /// 没放行：其他角色卡池里有会从「本角色卡池」随机拿牌的攻击牌（如 JACKPOT），观者局里拿到的会是观者牌。
-    /// 观者卡池写全之前它和 SPLASH 一样要拒绝，得在 WatcherAdmission.CharacterPoolGeneratorEntries 里登记（建根检查，不归本组）。
+    /// 其他角色卡池里有会从「本角色卡池」随机拿牌的攻击牌（如 JACKPOT），观者局里拿到的会是观者牌，
+    /// 所以它和 SPLASH 一样登记在 WatcherAdmission.CharacterPoolGeneratorEntries 里：这一场能随机拿到的观者牌没写全就拒绝。
     /// </summary>
     private static void PlayForeignInfluence(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, in HotWatcherPlay play)
     {
@@ -389,8 +390,9 @@ internal static class HotWatcherGenerateContent
     /// 三选一，不能跳过。全能全知 = 力量 3/4；长生不老 = 甲胄 6/8；名利双收 = <c>PlayerCmd.GainGold</c> 25/30。
     /// 「知命」加成钩子在 0.10.20 恒为 false，所以 boosted 就是「这张许愿升级了」。
     ///
-    /// 没放行：升级版的三张选项是升级过的，部署时要按「+1」去原生选牌页面里找；
-    /// HotPlanMaterializer.ShouldUpgradeGeneratedChoiceOptions 只认 ABUNDANCE / QUASAR / SPLASH，要加一条（不归本组）。
+    /// 不放行：观者 0.10.20 的许愿在游戏 0.114 上一打出就抛 MissingMethodException（见 WatcherAdmission.BrokenOnThisGameVersion）。
+    /// 内核这边的代码留着（选项牌预注册的问题已经修了：以前按 playerDomain 判观者局，观者局的 playerDomain 是 None），
+    /// 以后观者换了能在 0.114 上跑的版本，核对一遍再放开。
     /// </summary>
     private static void PlayWish(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, in HotWatcherPlay play)
     {

@@ -660,6 +660,10 @@ internal static partial class HotCombatEngine
         return true;
     }
 
+    /// <summary>Watcher fork：牌自己的 <c>IsPlayable</c>（原版 CanPlay 里的 BlockedByCardLogic 那一条）。通晓万物要用。</summary>
+    internal static bool IsCardLogicPlayable(in CombatHotState s, HotCardDef def, HotRules rules)
+        => CheckCardIsPlayable(in s, def, rules);
+
     private static bool CheckCardIsPlayable(in CombatHotState s, HotCardDef def, HotRules rules)
     {
         switch (def.CardId)

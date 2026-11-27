@@ -404,5 +404,7 @@
   "……还有 {0} 样": "...and {0} more",
   "观者 mod 版本不对：求解器只核对过 {0}，当前是 {1}": "Wrong Watcher mod version: the solver has only been checked against {0}, but {1} is loaded",
   "{0}「{1}」还不支持": "{0} \"{1}\" is not supported yet",
-  "{0}「{1}」会随机拿观者的牌，观者的牌还没有全部支持": "{0} \"{1}\" creates random Watcher cards, and not all Watcher cards are supported yet"
+  "{0}「{1}」在当前游戏版本上一打出就会出错，求解器不支持": "{0} \"{1}\" throws an error as soon as it is played on this game version, so the solver does not support it",
+  "{0}「{1}」会随机拿观者的牌，观者的牌还没有全部支持": "{0} \"{1}\" creates random Watcher cards, and not all Watcher cards are supported yet",
+  "{0}「{1}」会随机生成药水，观者的药水还没有全部支持": "{0} \"{1}\" creates random potions, and not all Watcher potions are supported yet"
 }

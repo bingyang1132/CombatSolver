@@ -1,6 +1,7 @@
 using CombatSolver;
 using CombatSolver.HotKernel;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.CardPools;
 using MegaCrit.Sts2.Core.Models.PotionPools;
@@ -60,6 +61,13 @@ internal static class WatcherFuzzScenarios
             else if (watcherRelics.Any(r => r.Id.Entry == f) || vanillaRelics.Any(r => r.Id.Entry == f))
                 focusRelics.Add(f);
             else if (watcherPotions.Any(p => p.Id.Entry == f) || vanillaPotions.Any(p => p.Id.Entry == f))
+                focusPotions.Add(f);
+            // 其他原版内容（别的角色卡池里的牌、角色专属遗物 / 药水），验收「卡池写全后放开的原版生成内容」用。
+            else if (ModelDb.AllCards.Any(c => IsVanilla(c) && c.Id.Entry == f))
+                focusCards.Add(f);
+            else if (ModelDb.AllRelics.Any(r => IsVanilla(r) && r.Id.Entry == f))
+                focusRelics.Add(f);
+            else if (ModelDb.AllPotions.Any(p => IsVanilla(p) && p.Id.Entry == f))
                 focusPotions.Add(f);
             else
                 throw new ArgumentException($"--focus 里的 {f} 不是已放行的观者内容，也不是可混入的原版内容。");
@@ -161,7 +169,42 @@ internal static class WatcherFuzzScenarios
 
     private static bool IsVanilla(AbstractModel m) => m.GetType().Assembly == typeof(AbstractModel).Assembly;
 
-    private static bool Blocked(AbstractModel m) => WatcherAdmission.CharacterPoolGeneratorEntries.Contains(m.Id.Entry);
+    /// <summary>
+    /// 观者卡池（战斗中能随机拿到的那部分）还没写全时，会从观者卡池拿牌的原版内容不抽；
+    /// 观者药水没写全时，会随机生成药水的原版内容不抽。按全部解锁、单人局算，和建根检查一致。
+    /// </summary>
+    private static bool Blocked(AbstractModel m)
+        => (s_poolIncomplete.Value && WatcherAdmission.CharacterPoolGeneratorEntries.Contains(m.Id.Entry))
+            || (s_potionsIncomplete.Value && WatcherAdmission.RandomPotionGeneratorEntries.Contains(m.Id.Entry));
+
+    private static readonly Lazy<bool> s_poolIncomplete = new(static () =>
+    {
+        CharacterModel watcher = ModelDb.AllCharacters.First(c => c.Id.Entry == WatcherAdmission.WatcherCharacterEntry);
+        string[] missing = CardFactory.FilterForCombat(watcher.CardPool.AllCards)
+            .Where(static c => c.MultiplayerConstraint != CardMultiplayerConstraint.MultiplayerOnly
+                && !HotWatcher.ImplementedEntries.Contains(c.Id.Entry))
+            .Select(static c => c.Id.Entry)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        Console.WriteLine(missing.Length == 0
+            ? "[watcher-fuzz] combat-generatable Watcher pool: complete"
+            : $"[watcher-fuzz] combat-generatable Watcher pool missing: {string.Join(",", missing)}");
+        return missing.Length > 0;
+    });
+
+    private static readonly Lazy<bool> s_potionsIncomplete = new(static () =>
+    {
+        string[] missing = ModelDb.AllPotions
+            .Where(static p => IsWatcherModel(p) && !HotWatcher.ImplementedEntries.Contains(p.Id.Entry))
+            .Select(static p => p.Id.Entry)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .ToArray();
+        Console.WriteLine(missing.Length == 0
+            ? "[watcher-fuzz] Watcher potions: complete"
+            : $"[watcher-fuzz] Watcher potions missing: {string.Join(",", missing)}");
+        return missing.Length > 0;
+    });
 
     private static T[] Sorted<T>(IEnumerable<T> src) where T : AbstractModel
         => src.DistinctBy(static x => x.Id).OrderBy(static x => x.Id.Entry, StringComparer.Ordinal).ToArray();

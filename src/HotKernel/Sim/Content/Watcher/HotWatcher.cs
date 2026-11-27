@@ -112,8 +112,7 @@ internal static partial class HotWatcher
     /// </summary>
     public static readonly FrozenSet<string> ImplementedEntries = BuildImplemented();
 
-    /// <summary>观者卡池（83 张）是否已经全部实现。没写全之前，会从本角色卡池随机拿牌的原版内容一律拒绝（见 <see cref="WatcherAdmission"/>）。</summary>
-    public static bool CardPoolComplete => false;
+    // 观者卡池写没写全不再用一个开关表示：建根时按这一场能随机拿到的观者牌逐张查（WatcherAdmission.FindUnimplementedCombatPoolCards）。
 
     private static FrozenSet<string> BuildImplemented()
     {

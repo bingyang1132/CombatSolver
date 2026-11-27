@@ -542,7 +542,8 @@ internal static partial class HotRootBuilder
             perDomainCharCards: perDomainCharCards,
             mpConstraint: mpConstraint,
             rulesSnapshot: rulesSnapshot,
-            hasRenewablePotionShapedRock: hasRenewablePotionShapedRock);
+            hasRenewablePotionShapedRock: hasRenewablePotionShapedRock,
+            watcherPlayer: string.Equals(player.Character.Id.Entry, WatcherAdmission.WatcherCharacterEntry, StringComparison.Ordinal));
 
         byte baseOrbSlotCount = (byte)Math.Clamp(player.Character.BaseOrbSlotCount, 0, byte.MaxValue);
 
@@ -3037,7 +3038,8 @@ internal static partial class HotRootBuilder
             IEnumerable<CardModel>?[] perDomainCharCards,
             CardMultiplayerConstraint mpConstraint,
             HotCombatRulesSnapshot rulesSnapshot,
-            bool hasRenewablePotionShapedRock)
+            bool hasRenewablePotionShapedRock,
+            bool watcherPlayer = false)
         {
             // Pre-register all Status and Token cards so fixed-card generation (Shiv, Dazed, Wound, Burn, Soul, SovereignBlade, etc.) is always O(1).
             foreach (CardModel card in ModelDb.CardPool<StatusCardPool>().AllCards)
@@ -3052,7 +3054,8 @@ internal static partial class HotRootBuilder
 
             // Watcher fork：观者局里「三选一 / 二选一」界面上的选项牌（许愿、形态药剂、画符）不在 TokenCardPool 里，
             // 先登记，生成选项时才能按 ID 找到。只在观者局做，原版角色的规则表一点不变。
-            if (playerDomain == HotCardDomain.Watcher)
+            // 注意不能按 playerDomain 判：MapCardPoolToDomain 不认观者卡池，观者局的 playerDomain 是 None。
+            if (watcherPlayer)
             {
                 foreach (AbstractModel model in ModelDb.All)
                 {

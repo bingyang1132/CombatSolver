@@ -275,6 +275,8 @@ internal static class CombatDiffFuzzer
         public HashSet<string> Relics { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Potions { get; } = new(StringComparer.Ordinal);
         public HashSet<string> ExecutedPotions { get; } = new(StringComparer.Ordinal);
+        /// <summary>每样牌 / 药水被当成动作执行了几次（--focus 验收时看它确实被打出过）。</summary>
+        public Dictionary<string, int> ExecCounts { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Monsters { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Enchantments { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Afflictions { get; } = new(StringComparer.Ordinal);
@@ -429,6 +431,11 @@ internal static class CombatDiffFuzzer
             $"Monsters={coverage.Monsters.Count}, Enchantments={coverage.Enchantments.Count}, " +
             $"Afflictions={coverage.Afflictions.Count}, Orbs={coverage.Orbs.Count}, Dominions={coverage.Dominions.Count}");
         Console.WriteLine($"diff_buckets={diffBuckets} crash_buckets={crashBuckets}");
+        if (focus.Count > 0)
+        {
+            Console.WriteLine("focus_exec_counts: " + string.Join(", ",
+                focus.Select(f => $"{f}={coverage.ExecCounts.GetValueOrDefault(f)}")));
+        }
 
         if (buckets.Count > 0)
         {
@@ -698,6 +705,8 @@ internal static class CombatDiffFuzzer
                     coverage.ExecutedCards.Add(entityId);
                 else if (chosen.Kind == HotActionKind.UsePotion)
                     coverage.ExecutedPotions.Add(entityId);
+                if (chosen.Kind is HotActionKind.PlayCard or HotActionKind.UsePotion)
+                    coverage.ExecCounts[entityId] = coverage.ExecCounts.GetValueOrDefault(entityId) + 1;
                 coverage.ObserveCombat(combat);
 
                 // 动作后逐项比对 TerminalOutcome 与 ContinuationStamp
