@@ -103,16 +103,159 @@ internal static class WatcherAdmission
         return HotWatcher.ImplementedEntries.Contains(model.Id.Entry);
     }
 
-    /// <summary>把拒绝原因说清楚：是版本没核对过，还是这一样还没实现。</summary>
+    /// <summary>把拒绝原因说清楚（日志用）：是版本没核对过，还是这一样还没实现。</summary>
     public static string DescribeRejection(AbstractModel model)
     {
         Type type = model.GetType();
         if (!IsVerifiedAssembly(type.Assembly))
         {
-            return $"观者 mod 的版本没有核对过（需要 0.10.20，SHA256 {VerifiedWatcherDllSha256[..12]}…），"
+            return $"观者 mod 的版本没有核对过（需要 {VerifiedWatcherVersion}，SHA256 {VerifiedWatcherDllSha256[..12]}…），"
                 + $"{type.Name} 暂不支持";
         }
         return $"观者内容 {model.Id.Entry}（{type.Name}）还没有实现";
+    }
+
+    public const string VerifiedWatcherVersion = "0.10.20";
+
+    // =====================================================================
+    // 给玩家看的拒绝原因：一次收集全部挡路的内容，用游戏里的名字列出来
+    // =====================================================================
+
+    /// <summary>界面上最多列几样，其余的只报数量。</summary>
+    private const int MaxListedBlockers = 8;
+
+    private sealed class BlockerCollector
+    {
+        public readonly List<string> Lines = [];
+        public readonly HashSet<string> Seen = new(StringComparer.Ordinal);
+        public readonly List<string> LogSubjects = [];
+        public bool VersionMismatch;
+        public int Total;
+    }
+
+    [ThreadStatic] private static BlockerCollector? t_collector;
+
+    /// <summary>建根检查开始时调：之后观者相关的拒绝先记下来，<see cref="EndCollect"/> 时一起抛。</summary>
+    internal static void BeginCollect() => t_collector = new BlockerCollector();
+
+    /// <summary>有挡路的就抛一个带完整清单的异常；没有就什么都不做。</summary>
+    internal static void EndCollect()
+    {
+        BlockerCollector? c = t_collector;
+        t_collector = null;
+        if (c == null || c.Total == 0)
+            return;
+        throw new IncompatibleGameplayModException(
+            modId: WatcherAssemblyName,
+            modName: WatcherAssemblyName,
+            subject: string.Join("；", c.LogSubjects),
+            scope: "combat")
+        {
+            PlayerFacingBlockers = c.Lines.ToArray(),
+            PlayerFacingBlockerTotal = c.Total,
+        };
+    }
+
+    /// <summary>丢掉没抛的记录（建根检查因为别的原因中途抛异常时用）。</summary>
+    internal static void AbortCollect() => t_collector = null;
+
+    /// <summary>观者程序集里的模型没放行：记一条。不在收集中（别处直接调）就跟原来一样立刻抛。</summary>
+    internal static void RejectWatcherModel(AbstractModel model, string scope)
+    {
+        string logSubject = DescribeRejection(model);
+        BlockerCollector? c = t_collector;
+        if (c == null)
+            throw new IncompatibleGameplayModException(WatcherAssemblyName, WatcherAssemblyName, logSubject, scope);
+        if (!IsVerifiedAssembly(model.GetType().Assembly))
+        {
+            if (c.VersionMismatch)
+                return;
+            c.VersionMismatch = true;
+            c.Total++;
+            c.LogSubjects.Add(logSubject);
+            // 版本不对时每一样都会被拒，只报版本这一条，放在最前面。
+            c.Lines.Insert(0, SolverText.Format(
+                $"观者 mod 版本不对：求解器只核对过 {VerifiedWatcherVersion}，当前是 {DescribeLoadedVersion(model.GetType().Assembly)}"));
+            return;
+        }
+        if (c.VersionMismatch || !c.Seen.Add(model.Id.Entry))
+            return;
+        c.Total++;
+        c.LogSubjects.Add(logSubject);
+        if (c.Lines.Count < MaxListedBlockers)
+            c.Lines.Add(SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」还不支持"));
+    }
+
+    private static void RejectGeneratorModel(AbstractModel model, string scope)
+    {
+        string logSubject = $"{model.Id.Entry} 会从观者卡池随机拿牌，观者卡池还没有全部实现，暂不支持";
+        BlockerCollector? c = t_collector;
+        if (c == null)
+            throw new IncompatibleGameplayModException(WatcherAssemblyName, WatcherAssemblyName, logSubject, scope);
+        if (!c.Seen.Add(model.Id.Entry))
+            return;
+        c.Total++;
+        c.LogSubjects.Add(logSubject);
+        if (c.Lines.Count < MaxListedBlockers)
+        {
+            c.Lines.Add(SolverText.Format(
+                $"{DescribeKind(model, scope)}「{DisplayName(model)}」会随机拿观者的牌，观者的牌还没有全部支持"));
+        }
+    }
+
+    private static string DescribeKind(AbstractModel model, string scope)
+    {
+        bool en = SolverText.IsEnglish;
+        return model switch
+        {
+            CardModel => en ? "Card" : "牌",
+            RelicModel => en ? "Relic" : "遗物",
+            PotionModel => en ? "Potion" : "药水",
+            PowerModel => en ? "Power" : "能力",
+            EnchantmentModel => en ? "Enchantment" : "附魔",
+            CharacterModel => en ? "Character" : "角色",
+            _ => scope,
+        };
+    }
+
+    /// <summary>游戏里显示的名字（跟着游戏语言）；取不到就用模型 ID。</summary>
+    private static string DisplayName(AbstractModel model)
+    {
+        try
+        {
+            string? title = model switch
+            {
+                CardModel card => card.TitleLocString.GetFormattedText(),
+                RelicModel relic => relic.Title.GetFormattedText(),
+                PotionModel potion => potion.Title.GetFormattedText(),
+                PowerModel power => power.Title.GetFormattedText(),
+                EnchantmentModel ench => ench.Title.GetFormattedText(),
+                CharacterModel character => character.Title.GetFormattedText(),
+                _ => null,
+            };
+            if (!string.IsNullOrWhiteSpace(title))
+                return title.Replace('[', '［').Replace(']', '］');
+        }
+        catch (Exception)
+        {
+            // 离线宿主或者本地化没加载时取不到名字，用 ID。
+        }
+        return model.Id.Entry;
+    }
+
+    private static string DescribeLoadedVersion(Assembly assembly)
+    {
+        try
+        {
+            Type? any = assembly.GetTypes().FirstOrDefault();
+            if (any != null && MegaCrit.Sts2.Core.Modding.AssemblyInfo.ModForType(any, out _)?.manifest?.version is { Length: > 0 } v)
+                return v;
+        }
+        catch (Exception)
+        {
+            // 取不到 manifest 就退回程序集版本。
+        }
+        return assembly.GetName().Version?.ToString() ?? "?";
     }
 
     /// <summary>
@@ -145,11 +288,7 @@ internal static class WatcherAdmission
     {
         if (model == null || !CharacterPoolGeneratorEntries.Contains(model.Id.Entry))
             return;
-        throw new IncompatibleGameplayModException(
-            modId: WatcherAssemblyName,
-            modName: WatcherAssemblyName,
-            subject: $"{model.Id.Entry} 会从观者卡池随机拿牌，观者卡池还没有全部实现，暂不支持",
-            scope: scope);
+        RejectGeneratorModel(model, scope);
     }
 
     private static bool IsVerifiedAssembly(Assembly assembly)

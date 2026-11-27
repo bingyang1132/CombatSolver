@@ -1277,8 +1277,24 @@ internal static partial class SolverController
     }
 
     private static string FormatIncompatibleModFailure(IncompatibleGameplayModException incompatible)
-        => $"[color={SolverUiTokens.Palette.DangerHex}]" +
-           SolverText.Format($"求解器暂未适配此内容性 Mod：{EscapeRichText(incompatible.PlayerFacingModName)}，无法求解。") + "[/color]";
+    {
+        if (incompatible.PlayerFacingBlockers.Count == 0)
+        {
+            return $"[color={SolverUiTokens.Palette.DangerHex}]" +
+                   SolverText.Format($"求解器暂未适配此内容性 Mod：{EscapeRichText(incompatible.PlayerFacingModName)}，无法求解。") + "[/color]";
+        }
+
+        // Watcher fork：列出具体是哪几样挡住了（游戏里的名字），而不是只说是哪个 mod。
+        System.Text.StringBuilder sb = new();
+        sb.Append($"[color={SolverUiTokens.Palette.DangerHex}]")
+            .Append(SolverText.Format($"这场战斗里有求解器还不支持的内容（{EscapeRichText(incompatible.PlayerFacingModName)}），无法求解："));
+        foreach (string line in incompatible.PlayerFacingBlockers)
+            sb.Append('\n').Append("· ").Append(EscapeRichText(line));
+        int more = incompatible.PlayerFacingBlockerTotal - incompatible.PlayerFacingBlockers.Count;
+        if (more > 0)
+            sb.Append('\n').Append(SolverText.Format($"……还有 {more} 样"));
+        return sb.Append("[/color]").ToString();
+    }
 
     internal static string FormatSearchFailureForTesting(
         Exception exception,

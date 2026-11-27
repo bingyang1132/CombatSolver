@@ -26,6 +26,15 @@ internal sealed class IncompatibleGameplayModException : NotSupportedException
 
     public string PlayerFacingModName => DescribeMod(ModName, ModId);
 
+    /// <summary>
+    /// Watcher fork：给玩家看的「具体是哪几样挡住了」，每行一样，已经用游戏里的名字写好。
+    /// 空表示只知道是哪个 mod（原来的提示）。
+    /// </summary>
+    public IReadOnlyList<string> PlayerFacingBlockers { get; init; } = [];
+
+    /// <summary>挡住的总数（<see cref="PlayerFacingBlockers"/> 可能只列了前几样）。</summary>
+    public int PlayerFacingBlockerTotal { get; init; }
+
     private static string DescribeMod(string modName, string modId)
     {
         if (string.IsNullOrWhiteSpace(modName))

@@ -1,0 +1,134 @@
+using CombatSolver;
+using CombatSolver.HotKernel;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace OfflineSearchHarness;
+
+/// <summary>
+/// Watcher fork：<c>--check-watcher-admission [--lang zhs|eng]</c>。
+/// 检查观者局被拒绝时，玩家看到的提示里有没有列出具体是哪几样挡住了：
+/// 1. 只放已放行内容的观者局要能建根；
+/// 2. 塞进几张没实现的观者牌、一个没实现的观者遗物、一个会随机拿观者牌的原版牌，
+///    要抛 <see cref="IncompatibleGameplayModException"/>，清单里每一样都在，数量对得上，界面文字能正常生成。
+/// 需要先设 <c>OFFLINE_HARNESS_EXTRA_MODS</c>。
+/// </summary>
+internal static class WatcherAdmissionCheck
+{
+    public static int Run(string[] args)
+    {
+        string lang = "zhs";
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--lang" && i + 1 < args.Length)
+                lang = args[++i];
+            else
+                throw new ArgumentException($"--check-watcher-admission 未知选项：{args[i]}");
+        }
+
+        HarnessLog.TraceInit = false;
+        HarnessLog.VerboseGameLog = false;
+        HarnessLog.Language = lang;
+        MainLoopContext loop = new();
+        GameBootstrap.EnsureBootstrapped(loop);
+
+        CharacterModel watcher = ModelDb.AllCharacters.FirstOrDefault(c => c.Id.Entry == WatcherAdmission.WatcherCharacterEntry)
+            ?? throw new InvalidOperationException($"找不到观者角色。先设环境变量 {ExtraModLoader.EnvVar}。");
+
+        string[] missingCards = watcher.CardPool.AllCards
+            .Where(c => !HotWatcher.ImplementedEntries.Contains(c.Id.Entry)
+                && c.MultiplayerConstraint != CardMultiplayerConstraint.MultiplayerOnly)
+            .Select(static c => c.Id.Entry)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .Take(3)
+            .ToArray();
+        string? missingRelic = ModelDb.AllRelics
+            .Where(r => r.GetType().Assembly == watcher.GetType().Assembly && !HotWatcher.ImplementedEntries.Contains(r.Id.Entry))
+            .Select(static r => r.Id.Entry)
+            .OrderBy(static x => x, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+        int failures = 0;
+
+        // 1. 全是放行内容：要能建根。
+        failures += Expect("only-implemented", loop, Setup([], null, []), expectBlockers: 0);
+
+        // 2. 没实现的牌 × 3（每张塞两份，只该报一次）+ 没实现的遗物 + DISCOVERY。
+        List<CardInjectionSpec> cards = [];
+        foreach (string c in missingCards)
+        {
+            cards.Add(new CardInjectionSpec(c, 0));
+            cards.Add(new CardInjectionSpec(c, 1));
+        }
+        cards.Add(new CardInjectionSpec("DISCOVERY", 0));
+        int expected = missingCards.Length + 1 + (missingRelic != null ? 1 : 0);
+        failures += Expect("missing-content", loop, Setup(cards, missingRelic, []), expectBlockers: expected);
+
+        Console.WriteLine(failures == 0 ? "[check-watcher-admission] PASS" : $"[check-watcher-admission] FAIL x{failures}");
+        return failures == 0 ? 0 : 1;
+    }
+
+    private static CombatSetupSpec Setup(List<CardInjectionSpec> cards, string? relic, string[] potions) => new()
+    {
+        CharacterId = WatcherAdmission.WatcherCharacterEntry,
+        EncounterId = "SHRINKER_BEETLE_WEAK",
+        Seed = "WATCHADMIT",
+        GameMode = GameMode.Standard,
+        Ascension = 0,
+        ActIndex = 0,
+        PlayerMaxHp = 72,
+        PlayerHp = 72,
+        ClearStarterDeck = false,
+        ClearStarterRelics = false,
+        Cards = cards.ToArray(),
+        Relics = relic != null ? [relic] : [],
+        PotionSlotCount = 3,
+        Potions = potions,
+    };
+
+    private static int Expect(string name, MainLoopContext loop, CombatSetupSpec setup, int expectBlockers)
+    {
+        try
+        {
+            CombatState combat = RealCombatDriver.StartCombat(loop, setup);
+            try
+            {
+                _ = HotRootBuilder.BuildFromLive(combat);
+                if (expectBlockers == 0)
+                {
+                    Console.WriteLine($"[{name}] OK：建根成功");
+                    return 0;
+                }
+                Console.WriteLine($"[{name}] FAIL：应该被拒绝（{expectBlockers} 样），却建根成功");
+                return 1;
+            }
+            catch (Exception ex) when (ex.GetBaseException() is IncompatibleGameplayModException inc)
+            {
+                string text = SolverController.FormatSearchSetupFailure(ex);
+                Console.WriteLine($"[{name}] 拒绝：total={inc.PlayerFacingBlockerTotal} listed={inc.PlayerFacingBlockers.Count}");
+                Console.WriteLine($"  log: {inc.Message}");
+                Console.WriteLine("  ui:");
+                foreach (string line in text.Split('\n'))
+                    Console.WriteLine($"    {line}");
+                if (expectBlockers == 0)
+                {
+                    Console.WriteLine($"[{name}] FAIL：不该被拒绝");
+                    return 1;
+                }
+                if (inc.PlayerFacingBlockerTotal != expectBlockers || inc.PlayerFacingBlockers.Count != Math.Min(expectBlockers, 8))
+                {
+                    Console.WriteLine($"[{name}] FAIL：应该列出 {expectBlockers} 样");
+                    return 1;
+                }
+                return 0;
+            }
+        }
+        finally
+        {
+            RealCombatDriver.CleanupActiveRun();
+        }
+    }
+}

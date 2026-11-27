@@ -37,6 +37,8 @@ internal static class Program
             return CombatDiffFuzzer.RunFuzz(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length == 2 && rawArgs[0] == "--replay-fuzz")
             return CombatDiffFuzzer.RunReplay(rawArgs[1]);
+        if (rawArgs.Length >= 1 && rawArgs[0] == "--check-watcher-admission")
+            return WatcherAdmissionCheck.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--soak-deploy")
             return DeploymentSoakRunner.Run(rawArgs.Skip(1).ToArray());
         if (rawArgs.Length >= 1 && rawArgs[0] == "--bench-corpora")

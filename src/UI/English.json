@@ -399,5 +399,10 @@
   "默认": "Default",
   "恢复默认省血阈值（{0} HP）": "Restore default HP threshold ({0} HP)",
   "{0}：智能模式下使用该药水需至少省下这么多等价血量（默认 {1} HP）。按药水类型保存，修改后立即重新计算。": "{0}: Minimum equivalent HP saved to use this potion in Smart mode (default {1} HP). Saved per potion type; recalculates immediately.",
-  "{0}：当前为禁用或强制模式，省血阈值暂不生效（切回智能使用后生效，默认 {1} HP）。": "{0}: Currently protected or forced, so the HP threshold is inactive (applies again when switched back to Smart; default {1} HP)."
+  "{0}：当前为禁用或强制模式，省血阈值暂不生效（切回智能使用后生效，默认 {1} HP）。": "{0}: Currently protected or forced, so the HP threshold is inactive (applies again when switched back to Smart; default {1} HP).",
+  "这场战斗里有求解器还不支持的内容（{0}），无法求解：": "This combat has content the solver does not support yet ({0}), so it cannot be solved:",
+  "……还有 {0} 样": "...and {0} more",
+  "观者 mod 版本不对：求解器只核对过 {0}，当前是 {1}": "Wrong Watcher mod version: the solver has only been checked against {0}, but {1} is loaded",
+  "{0}「{1}」还不支持": "{0} \"{1}\" is not supported yet",
+  "{0}「{1}」会随机拿观者的牌，观者的牌还没有全部支持": "{0} \"{1}\" creates random Watcher cards, and not all Watcher cards are supported yet"
 }

@@ -20,6 +20,23 @@ internal static partial class VanillaRootGate
     {
         ArgumentNullException.ThrowIfNull(state);
 
+        // Watcher fork：观者相关的拒绝先收集，最后一起抛，玩家能一次看到全部挡路的内容。
+        // 别的 mod 的内容照原样遇到就抛。
+        WatcherAdmission.BeginCollect();
+        try
+        {
+            ValidateVanillaOnlyCore(state);
+        }
+        catch
+        {
+            WatcherAdmission.AbortCollect();
+            throw;
+        }
+        WatcherAdmission.EndCollect();
+    }
+
+    private static void ValidateVanillaOnlyCore(CombatState state)
+    {
         CheckModel(state.Encounter, "encounter");
         CheckModel(state.Dominion, "dominion");
 
@@ -99,11 +116,8 @@ internal static partial class VanillaRootGate
         string asmName = type.Assembly.GetName().Name ?? "unknown";
         if (string.Equals(asmName, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal))
         {
-            throw new IncompatibleGameplayModException(
-                modId: asmName,
-                modName: asmName,
-                subject: WatcherAdmission.DescribeRejection(model),
-                scope: scope);
+            WatcherAdmission.RejectWatcherModel(model, scope);
+            return;
         }
         throw new IncompatibleGameplayModException(
             modId: asmName,
