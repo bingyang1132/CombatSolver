@@ -5,8 +5,9 @@ namespace CombatSolver.HotKernel;
 /// <summary>
 /// 观者内容组「真言」：获得真言的牌 / Power / 遗物，以及读真言累计的光辉。
 ///
-/// 还没做（在本组）：天人形态（DevaPower 每个实例的计数存在 HotWatcherState.DevaInstances，导入要读 InternalData）、
-/// 布道（福音 + 天罚，天罚只在多人局生效）。
+/// 布道（虔诚 +2、福音 +1）也在本组。布道在多人局还会加天罚；求解器只跑单人局，所以天罚保持拒绝。
+///
+/// 还没做（在本组）：天人形态（DevaPower 每个实例的计数存在 HotWatcherState.DevaInstances，导入要读 InternalData）。
 /// </summary>
 internal static class HotWatcherMantraContent
 {
@@ -14,6 +15,7 @@ internal static class HotWatcherMantraContent
     [
         "WATCHER_PROSTRATE", "WATCHER_WORSHIP", "WATCHER_PRAY", "WATCHER_DEVOTION", "DEVOTION_POWER",
         "WATCHER_BRILLIANCE", "DAMARU",
+        "WATCHER_PREACH", "GOSPEL_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -23,9 +25,12 @@ internal static class HotWatcherMantraContent
         cat.Card(HotCustomCardId.WatcherPray);
         cat.Card(HotCustomCardId.WatcherDevotion);
         cat.Card(HotCustomCardId.WatcherBrilliance);
+        cat.Card(HotCustomCardId.WatcherPreach);
 
         // DevotionPower.AfterPlayerTurnStart：GainMantra(Amount)。回合开始主轮（HotWatcher.IsAfterPlayerTurnStartPower）。
         cat.Power(HotPowerId.WatcherDevotionPower, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterSideTurnStart, setupWeight: 8);
+        // GospelPower.AfterDamageGiven：自己打出的有力伤害（Move 且不是 Unpowered）有未被格挡的部分 → GainMantra(Amount)。每一下都算。
+        cat.Power(HotPowerId.WatcherGospelPower, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterDamageGiven, setupWeight: 6);
 
         // Damaru.AfterPlayerTurnStart：GainMantra(1)。
         cat.Relic(HotRelicId.WatcherDamaru, HotHookMask.AfterSideTurnStart);
@@ -35,6 +40,11 @@ internal static class HotWatcherMantraContent
     {
         if (id == HotCustomCardId.WatcherDevotion)
             ensurePower(HotPowerId.WatcherDevotionPower);
+        if (id == HotCustomCardId.WatcherPreach)
+        {
+            ensurePower(HotPowerId.WatcherDevotionPower);
+            ensurePower(HotPowerId.WatcherGospelPower);
+        }
         return false;
     }
 
@@ -69,6 +79,13 @@ internal static class HotWatcherMantraContent
                 HotWatcherCards.Attack(ref s, ref cold, rules, scratch, in play, play.Damage + HotWatcher.GetTotalMantraGained(in s, rules));
                 return true;
 
+            case HotCustomCardId.WatcherPreach:
+                // 虔诚 +2，再福音 +1（数值写死在 OnPlay 里，不读牌面变量）。单人局没有天罚。
+                HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherDevotionPower, 2);
+                if (!scratch.NeedsChoice)
+                    HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherGospelPower, 1);
+                return true;
+
             default:
                 return false;
         }
@@ -82,6 +99,15 @@ internal static class HotWatcherMantraContent
             case HotPowerId.WatcherDevotionPower:
                 if (hook == HotHookMask.AfterSideTurnStart && args.Side == HotCombatSide.Player && s.Powers[powerIdx].OwnerSlot == 0)
                     HotWatcher.GainMantra(ref s, ref cold, rules, scratch, s.Powers[powerIdx].Amount);
+                return true;
+            case HotPowerId.WatcherGospelPower:
+                if (hook == HotHookMask.AfterDamageGiven
+                    && args.ActorSlot == s.Powers[powerIdx].OwnerSlot
+                    && args.IsPoweredAttack
+                    && args.UnblockedDamage > 0)
+                {
+                    HotWatcher.GainMantra(ref s, ref cold, rules, scratch, s.Powers[powerIdx].Amount);
+                }
                 return true;
             default:
                 return false;
