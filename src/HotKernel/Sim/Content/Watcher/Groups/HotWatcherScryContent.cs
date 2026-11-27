@@ -6,7 +6,12 @@ namespace CombatSolver.HotKernel;
 /// 观者内容组「预见」：会预见的牌、涅槃 / 先见之明 Power、迂回、黄金眼、美琅脂。
 /// 预见本身（含黄金眼 +2、涅槃格挡、迂回回手）在 <see cref="HotWatcher.Scry"/>。
 ///
-/// 还没做（在本组）：美琅脂（AfterShuffle 遗物钩子 → Scry 3）。
+/// 美琅脂：AfterShuffle（洗牌的是自己）→ 完整预见 3（黄金眼、涅槃、迂回都生效）。
+/// 内核语义已经写好，加进 Implemented 时 --focus MELANGE 30 场 ×2 是 0 diff，负对照（预见 4）抓到。
+/// <b>暂时不放行</b>：整场压测（30 场）计划外重算从 6 涨到 18。逐回合追踪的那一场（只有美琅脂一件观者遗物，3 次重算）
+/// 每次都出在美琅脂洗牌预见、并且计划选了不止一张的下一回合。原因在部署：内核把一次预见拆成逐张的选择，
+/// 计划里也是逐张的 PlanCardChoice，而真实游戏只弹一次 FromSimpleGrid（可多选），部署时只用掉第一条，剩下的错位。
+/// 天眼 / 先见之明多选时也会这样，美琅脂只是让它更常出现。部署那边修好以后，把 "MELANGE" 加回下面的名单即可。
 /// </summary>
 internal static class HotWatcherScryContent
 {
@@ -32,6 +37,8 @@ internal static class HotWatcherScryContent
 
         // GoldenEye：没有钩子，Scry 按 ID 查。
         cat.Relic(HotRelicId.WatcherGoldenEye, HotHookMask.None);
+        // Melange.AfterShuffle：shuffler == Owner → WatcherCombatHelper.Scry(3)（来源牌是 null）。
+        cat.Relic(HotRelicId.WatcherMelange, HotHookMask.AfterShuffle);
     }
 
     internal static bool TryCompileCard(HotCustomCardId id, Func<HotPowerId, ushort> ensurePower, List<HotCardEffectOp> ops)
@@ -99,7 +106,20 @@ internal static class HotWatcherScryContent
 
     internal static bool TryRelicHook(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotHookMask hook, HotRelicId relicId, ref HotHookArgs args)
-        => relicId == HotRelicId.WatcherGoldenEye;
+    {
+        switch (relicId)
+        {
+            case HotRelicId.WatcherGoldenEye:
+                return true;
+            case HotRelicId.WatcherMelange:
+                // 洗牌只会发生在玩家身上（ActorSlot = 0）。要选牌时 Scry 返回 false，调用方按 NeedsChoice 停下。
+                if (hook == HotHookMask.AfterShuffle && args.ActorSlot == 0)
+                    HotWatcher.Scry(ref s, ref cold, rules, scratch, 3, sourceCardDefId: 0);
+                return true;
+            default:
+                return false;
+        }
+    }
 
     internal static bool TryUsePotion(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotCustomPotionId potionId, int targetEnemySlot)
