@@ -11,15 +11,16 @@ namespace CombatSolver.HotKernel;
 ///   唯一贴边的是原版 PAELS_TOOTH 的 AfterCombatEnd 把牌放回牌组，那已经在战斗结束之后，内核本来也不模拟。
 /// - 瓶装奇迹：往手里加 2 张奇迹（CardPileCmd.AddGeneratedCardToCombat，手满进弃牌堆；不是 CreateWatcherCard，不预先升级）。
 ///
-/// 还没做（在本组）：两仪。阳（YangDexterityPower）是原版 TemporaryDexterityPower 的子类，
-/// 施加时先加敏捷、回合结束退回；内核按 PowerId 列在 HotCombatEngine.TryGetTemporaryStatInfo 里，
-/// 要主线在那里把 WatcherYangDexterityPower 加到敏捷那一组（retireSign = -1），本组再写 BeforeCardPlayed。
+/// - 两仪（Yang）：BeforeCardPlayed，自己的攻击牌每打出一次（含重放）施加 1 层阳（YangDexterityPower）。
+///   阳是原版 TemporaryDexterityPower 的子类：施加 / 叠加时加同样多的敏捷（核心 TryGetTemporaryStatInfo 里已列进敏捷组），
+///   自己这一方回合结束时移除并退回敏捷（<see cref="HotWatcher.RetireYangDexterity"/>）。
 /// </summary>
 internal static class HotWatcherRelicPotionContent
 {
     internal static readonly string[] Implemented =
     [
         "HOLY_WATER", "CLOAK_CLASP_P", "CERAMIC_FISH_P", "BOTTLED_MIRACLE",
+        "YANG", "YANG_DEXTERITY_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -29,6 +30,11 @@ internal static class HotWatcherRelicPotionContent
         cat.Relic(HotRelicId.WatcherCeramicFish, HotHookMask.None);
 
         cat.Potion(HotCustomPotionId.WatcherBottledMiracle);
+
+        cat.Relic(HotRelicId.WatcherYang, HotHookMask.BeforeCardPlayed);
+        // 阳：原版 TemporaryDexterityPower.AfterSideTurnEnd（自己这一方）移除并退回敏捷。
+        cat.Power(HotPowerId.WatcherYangDexterityPower, MegaCrit.Sts2.Core.Entities.Powers.PowerType.Buff,
+            MegaCrit.Sts2.Core.Entities.Powers.PowerStackType.Counter, HotHookMask.AfterTurnEnd, setupWeight: 2);
     }
 
     internal static bool TryCompileCard(HotCustomCardId id, Func<HotPowerId, ushort> ensurePower, List<HotCardEffectOp> ops)
@@ -42,7 +48,17 @@ internal static class HotWatcherRelicPotionContent
 
     internal static bool TryPowerHook(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotHookMask hook, HotPowerId powerId, int powerIdx, ref HotHookArgs args)
-        => false;
+    {
+        switch (powerId)
+        {
+            case HotPowerId.WatcherYangDexterityPower:
+                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player && s.Powers[powerIdx].OwnerSlot == 0)
+                    HotWatcher.RetireYangDexterity(ref s, ref cold, rules, scratch, powerIdx);
+                return true;
+            default:
+                return false;
+        }
+    }
 
     internal static bool TryRelicHook(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotHookMask hook, HotRelicId relicId, ref HotHookArgs args)
@@ -51,6 +67,17 @@ internal static class HotWatcherRelicPotionContent
         {
             case HotRelicId.WatcherHolyWater:
             case HotRelicId.WatcherCeramicFish:
+                return true;
+
+            case HotRelicId.WatcherYang:
+                if (hook == HotHookMask.BeforeCardPlayed
+                    && args.CardDefId != 0 && args.CardDefId < rules.Cards.Length
+                    && rules.Cards[args.CardDefId].Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack
+                    && !HotCombatEngine.IsOverOrEnding(in s))
+                {
+                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, ownerSlot: 0, applierSlot: 0,
+                        HotPowerId.WatcherYangDexterityPower, 1, isCardSource: true);
+                }
                 return true;
 
             case HotRelicId.WatcherCloakClasp:

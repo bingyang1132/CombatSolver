@@ -24,6 +24,7 @@ internal static class HotWatcherStanceContent
         "WATCHER_RUSHDOWN", "RUSHDOWN_POWER", "WATCHER_MENTAL_FORTRESS", "MENTAL_FORTRESS_POWER",
         "WATCHER_LIKE_WATER", "LIKE_WATER_POWER", "WATCHER_CATACLYSM",
         "TEARDROP_LOCKET", "VIOLET_LOTUS", "AMBROSIA",
+        "STANCE_POTION", "WATCHER_STANCE_POTION_CALM_CHOICE", "WATCHER_STANCE_POTION_WRATH_CHOICE",
         "WATCHER_BLASPHEMY", "END_TURN_DEATH_POWER", "WATCHER_SIMMERING_FURY", "SIMMERING_FURY_POWER",
     ];
 
@@ -65,6 +66,9 @@ internal static class HotWatcherStanceContent
         cat.Relic(HotRelicId.WatcherVioletLotus, HotHookMask.None);
 
         cat.Potion(HotCustomPotionId.WatcherAmbrosia);
+        cat.Potion(HotCustomPotionId.WatcherStancePotion);
+        cat.Card(HotCustomCardId.WatcherStancePotionCalmChoice);
+        cat.Card(HotCustomCardId.WatcherStancePotionWrathChoice);
     }
 
     internal static bool TryCompileCard(HotCustomCardId id, Func<HotPowerId, ushort> ensurePower, List<HotCardEffectOp> ops)
@@ -265,6 +269,30 @@ internal static class HotWatcherStanceContent
         HotHookMask hook, HotRelicId relicId, ref HotHookArgs args)
         => relicId is HotRelicId.WatcherTeardropLocket or HotRelicId.WatcherVioletLotus;
 
+    /// <summary>
+    /// StancePotion.OnUse：造两张选项牌（进入冷静 / 进入愤怒，CreateCard，不进牌堆），二选一（ChooseOne 默认不能取消），
+    /// 选了哪张就进哪个姿态（来源为空，和打牌进姿态走同一条换姿态流程）。
+    /// </summary>
+    private static void UseStancePotion(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch)
+    {
+        if (HotCombatEngine.IsOverOrEnding(in s))
+            return;
+        ushort calm = rules.GetCardDefId(HotCustomCardId.WatcherStancePotionCalmChoice);
+        ushort wrath = rules.GetCardDefId(HotCustomCardId.WatcherStancePotionWrathChoice);
+        if (calm == 0 || wrath == 0)
+            throw new InvalidOperationException("形态药剂的两张选项牌没有注册进规则。");
+        Span<ushort> options = [calm, wrath];
+        HotCombatEngine.SetPendingGeneratedChoiceOptions(options);
+        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+            return;
+        if (sel.Kind != HotChoiceKind.GeneratedCard)
+            return;
+        if (sel.CardDefId == calm)
+            HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherCalm);
+        else if (sel.CardDefId == wrath)
+            HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherWrath);
+    }
+
     internal static bool TryUsePotion(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
         HotCustomPotionId potionId, int targetEnemySlot)
     {
@@ -273,6 +301,9 @@ internal static class HotWatcherStanceContent
             case HotCustomPotionId.WatcherAmbrosia:
                 // Ambrosia.OnUse：进入神格（+3 能量）。
                 HotWatcher.ChangeStance(ref s, ref cold, rules, scratch, HotPowerId.WatcherDivinity);
+                return true;
+            case HotCustomPotionId.WatcherStancePotion:
+                UseStancePotion(ref s, ref cold, rules, scratch);
                 return true;
             default:
                 return false;
