@@ -367,7 +367,8 @@ internal static class GameBootstrap
 
         AssemblyInfo.Init();
         Trace("assembly_info");
-        ModelDb.Init(AbstractModelSubtypes.All.ToArray());
+        Type[] extraModelTypes = ExtraModLoader.LoadAndInitialize(Trace);
+        ModelDb.Init(AbstractModelSubtypes.All.Concat(extraModelTypes).ToArray());
         Trace("model_db_init");
         ModelIdSerializationCache.Init();
         Trace("model_id_cache");
