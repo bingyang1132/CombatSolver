@@ -1205,7 +1205,7 @@ internal static partial class HotCombatEngine
         if (capOnlyModifiers || !isPoweredAttack)
         {
             // Watcher fork：原版对非有力伤害也跑整条 ModifyDamage，只是原版监听者都只改有力伤害；
-            // 观者的休闲不看伤害类型，打到玩家身上的毒、灼伤、反伤也要减。没有任何乘法监听者时不会走进去。
+            // 观者的休闲不看伤害类型，打到玩家身上的非有力伤害（dealer 不是玩家时）也要减。没有任何乘法监听者时不会走进去。
             if (!capOnlyModifiers && targetSlot == 0 && (s.ActiveHookMask & (ulong)HotHookMask.ModifyDamageMultiplicative) != 0)
                 damage = HotWatcher.ApplyRestfulToUnpoweredDamage(in s, rules, dealerSlot, targetSlot, damage, cardDefId);
             return Math.Max(0m, damage);

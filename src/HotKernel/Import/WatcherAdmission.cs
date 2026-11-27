@@ -97,7 +97,7 @@ internal static class WatcherAdmission
     }
 
     /// <summary>
-    /// 内核里会从药水池随机生成药水的原版内容（读 <c>UnlockedPotionPool</c> 的只有这两处：炼金术、熵之酿）。
+    /// 内核里会从药水池随机生成药水的原版内容（读 <c>UnlockedPotionPool</c> 的只有这两处：ALCHEMIZE、ENTROPIC_BREW）。
     /// 观者局的药水池里有观者药水，没实现的观者药水一样会被摇到，所以观者药水没写全时也要拒绝。
     /// 它们同时在 <see cref="CharacterPoolGeneratorEntries"/> 里（摇到攻击 / 技能 / 能力药水就会从观者卡池拿牌）。
     /// </summary>

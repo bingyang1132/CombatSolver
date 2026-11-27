@@ -76,14 +76,14 @@ internal static partial class HotWatcher
     }
 
     /// <summary>
-    /// 原版 dealer 是玩家、内核却传了 0xFF 的那几处（回合结束时手里的灼伤 / 腐朽 / 悔恨等）在这里标一下，
+    /// 原版 dealer 是玩家、内核却传了 0xFF 的那几处（回合结束时手里的 BURN / DECAY / REGRET 等）在这里标一下，
     /// 休闲只看 dealer 是不是自己。见 HotCombatEngine.ExecuteTurnEndInHandCard。
     /// </summary>
     [ThreadStatic] internal static bool t_unpoweredDealerIsPlayer;
 
     /// <summary>
     /// 非有力伤害打到玩家身上：原版监听者都不改它，只有休闲会改（按原始伤害算系数）。
-    /// 内核的 dealer 0xFF 在原版里有两种：真的没有 dealer（毒、坠亡、王室毒药、爆炸、电流），
+    /// 内核的 dealer 0xFF 在原版里有两种：真的没有 dealer（PoisonPower、DemisePower、ROYAL_POISON、ExplosivePower、GalvanicPower），
     /// 或者用 cardSource 重载由牌的主人当 dealer（上面那几张状态 / 诅咒牌、带牌来源的失去最大生命）。后一种算玩家。
     /// </summary>
     internal static decimal ApplyRestfulToUnpoweredDamage(in CombatHotState s, HotRules rules, byte dealerSlot, byte targetSlot, decimal damage, ushort cardDefId)

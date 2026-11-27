@@ -134,7 +134,7 @@ internal static class HotWatcherTurnControlContent
     /// WatcherOmniscience.OnPlay：
     /// 1. 抽牌堆空 → 什么都不做。否则从抽牌堆选正好 1 张（FromSimpleGrid，不能取消）。
     /// 2. <c>CardPileCmd.Add(选中的牌, Play)</c>：放到打出区末尾。
-    /// 3. 牌自己的 IsPlayable 不过（CanPlay 的 BlockedByCardLogic，如招牌技、终幕）→ 消耗它，结束。
+    /// 3. 牌自己的 IsPlayable 不过（CanPlay 的 BlockedByCardLogic，如招牌技、原版 GRAND_FINALE）→ 消耗它，结束。
     ///    注意这里只看牌自己的条件：「不能打出」关键词、能量不够都不算，照样往下走。
     /// 4. 施加 OmniscienceDoublePower(1)，再原版 <c>CardCmd.AutoPlay(选中的牌, 无目标)</c>（随机目标、X 取当前能量、
     ///    不能打出就直接进结果牌堆——这时 Power 留着，给下一张打出的牌）。
