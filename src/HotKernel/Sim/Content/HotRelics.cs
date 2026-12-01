@@ -767,6 +767,9 @@ internal static class HotRelics
                         if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
                             return;
                         scratch.EndChoiceGroup();
+                        HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+                        if (HotCombatEngine.IsOverOrEnding(in s) || scratch.NeedsChoice)
+                            return;
                         if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                             HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, sel.CardDefId, HotPileKind.Hand, dstOffset: -1, upgraded: false, createdByPlayer: true);
                     }
@@ -976,16 +979,13 @@ internal static class HotRelics
                     {
                         ushort uid = s.Cards[args.CardIdx].CardUid;
                         if (rs.PreviousOrAux == 0 || rs.PreviousOrAux == uid)
-                        {
                             args.DecimalMultiplier *= 2m;
-                            rs.PreviousOrAux = uid;
-                        }
                     }
                 }
                 break;
 
             case HotRelicId.PaelsLegion:
-                if (hasState && args.IsCardBlock && args.DecimalValue > 0m && args.CardIdx >= 0 && args.CardIdx < s.TotalCardCount)
+                if (hasState && args.IsCardBlock && args.CardIdx >= 0 && args.CardIdx < s.TotalCardCount)
                 {
                     ref HotRelicState rs = ref s.RelicStates[stateSlot];
                     if (rs.Current <= 0)
@@ -994,13 +994,51 @@ internal static class HotRelics
                         ushort affectedUid = (ushort)(rs.PreviousOrAux >> 2);
                         ushort uid = s.Cards[args.CardIdx].CardUid;
                         if (!hasAffected || affectedUid == 0 || affectedUid == uid)
-                        {
                             args.DecimalMultiplier *= 2m;
-                            rs.PreviousOrAux = (rs.PreviousOrAux & 1) | 2 | ((int)uid << 2);
-                        }
                     }
                 }
                 break;
+        }
+    }
+
+    internal static void NotifyAfterModifyingBlockAmount(
+        ref CombatHotState s,
+        HotRules rules,
+        int cardIdx,
+        decimal modifiedAmount)
+    {
+        if (modifiedAmount <= 0m || (uint)cardIdx >= (uint)s.TotalCardCount)
+            return;
+
+        ushort uid = s.Cards[cardIdx].CardUid;
+        HotActiveRelic[] activeRelics = rules.ActiveRelics;
+        for (int i = 0; i < activeRelics.Length; i++)
+        {
+            HotActiveRelic ar = activeRelics[i];
+            if (ar.StateSlot >= s.RelicStateCount || ar.RelicDefId == 0 || ar.RelicDefId >= rules.Relics.Length)
+                continue;
+
+            HotRelicDef def = rules.Relics[ar.RelicDefId];
+            HotRelicId relicId = def.RelicId != HotRelicId.None
+                ? def.RelicId
+                : HotRelicCatalog.FindByEntry(def.Entry);
+            if (relicId == HotRelicId.Vambrace)
+            {
+                ref HotRelicState rs = ref s.RelicStates[ar.StateSlot];
+                if (rs.Current == 0 && (rs.PreviousOrAux == 0 || rs.PreviousOrAux == uid))
+                    rs.PreviousOrAux = uid;
+            }
+            else if (relicId == HotRelicId.PaelsLegion)
+            {
+                ref HotRelicState rs = ref s.RelicStates[ar.StateSlot];
+                if (rs.Current <= 0)
+                {
+                    bool hasAffected = (rs.PreviousOrAux & 2) != 0;
+                    ushort affectedUid = (ushort)(rs.PreviousOrAux >> 2);
+                    if (!hasAffected || affectedUid == 0 || affectedUid == uid)
+                        rs.PreviousOrAux = (rs.PreviousOrAux & 1) | 2 | ((int)uid << 2);
+                }
+            }
         }
     }
 
@@ -1198,7 +1236,7 @@ internal static class HotRelics
                     {
                         s.RelicStates[stateSlot].Current = 1;
                         s.RelicStates[stateSlot].PreviousOrAux = 0;
-                        HotCard clone = CloneCardWithCostOverflow(ref s, ref cold, args.CardIdx);
+                        HotCard clone = CloneCardWithCostOverflow(ref s, ref cold, rules, args.CardIdx);
                         HotCombatEngine.ApplyCardKeywordOutsideUpgrade(ref clone, HotCardKeywordMask.Ethereal);
                         HotCombatEngine.AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in clone, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
                     }
@@ -1492,15 +1530,17 @@ internal static class HotRelics
             return;
 
         HotPowerDef pDef = rules.Powers[args.PowerDefId];
+        bool isMultiplicativePass = args.PlayIndex != 0;
         switch (relicId)
         {
             case HotRelicId.SneckoSkull:
-                if (args.ActorSlot == 0 && pDef.PowerId == HotPowerId.PoisonPower && args.Amount > 0)
+                if (!isMultiplicativePass && args.ActorSlot == 0 && pDef.PowerId == HotPowerId.PoisonPower && args.Amount > 0)
                     args.Amount += 1;
                 break;
 
             case HotRelicId.RuinedHelmet:
-                if (hasState
+                if (isMultiplicativePass
+                    && hasState
                     && s.RelicStates[stateSlot].Current == 0
                     && args.TargetSlot == 0
                     && pDef.PowerId == HotPowerId.StrengthPower
@@ -1512,7 +1552,8 @@ internal static class HotRelics
                 break;
 
             case HotRelicId.UnsettlingLamp:
-                if (hasState
+                if (isMultiplicativePass
+                    && hasState
                     && s.RelicStates[stateSlot].Current == 0
                     && args.IsCardBlock // carries isCardSource from ApplyPowerRaw
                     && args.ActorSlot == 0
@@ -1553,7 +1594,7 @@ internal static class HotRelics
                     && args.CardIdx < s.TotalCardCount)
                 {
                     s.RelicStates[stateSlot].Current = 1;
-                    HotCard clone = CloneCardWithCostOverflow(ref s, ref cold, args.CardIdx);
+                    HotCard clone = CloneCardWithCostOverflow(ref s, ref cold, rules, args.CardIdx);
                     HotCombatEngine.AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in clone, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
                 }
                 break;
@@ -2343,6 +2384,9 @@ internal static class HotRelics
                         if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
                             return;
                         scratch.EndChoiceGroup();
+                        HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+                        if (HotCombatEngine.IsOverOrEnding(in s) || scratch.NeedsChoice)
+                            return;
                         if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0)
                         {
                             int addedIdx = HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, sel.CardDefId, HotPileKind.Hand, dstOffset: -1, upgraded: false, createdByPlayer: true);
@@ -2409,6 +2453,9 @@ internal static class HotRelics
                         pickedUids[pickedCount++] = sel.CardUidOrIndex;
                     }
                     scratch.EndChoiceGroup();
+                    HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+                    if (HotCombatEngine.IsOverOrEnding(in s) || scratch.NeedsChoice)
+                        return;
                     if (pickedCount > 0 && !HotCombatEngine.IsOverOrEnding(in s))
                         HotCombatEngine.DiscardCardsAndDraw(ref s, ref cold, rules, scratch, pickedUids[..pickedCount], drawCount: pickedCount);
                 }
@@ -2524,6 +2571,9 @@ internal static class HotRelics
                     if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
                         return;
                     scratch.EndChoiceGroup();
+                    HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+                    if (HotCombatEngine.IsOverOrEnding(in s) || scratch.NeedsChoice)
+                        return;
                     int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Hand, sel.CardUidOrIndex);
                     if (idx >= 0)
                         HotCombatEngine.ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
@@ -2804,6 +2854,7 @@ internal static class HotRelics
     private static HotCard CloneCardWithCostOverflow(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
+        HotRules rules,
         int srcIdx)
     {
         HotCard clone = s.Cards[srcIdx];
@@ -2813,6 +2864,7 @@ internal static class HotRelics
         clone.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
         clone.Flags |= HotCardFlags.IsClone;
         clone.DampenOrigUpg = 0;
+        HotCombatEngine.ClearPerInstanceHistoryOnClone(ref clone, rules);
 
         if ((clone.Flags & HotCardFlags.HasCostOverflow) != 0 && cold?.CostOverflow is { Length: > 0 } overflows)
         {

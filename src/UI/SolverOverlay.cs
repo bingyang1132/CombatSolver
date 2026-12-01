@@ -53,6 +53,8 @@ internal static class SolverOverlay
     private static Label? _usedPotionOutcomeLabel;
     private static PanelContainer? _summaryStatusBadge;
     private static Label? _summaryStateLabel;
+    private static PanelContainer? _engineBackendBadge;
+    private static Label? _engineBackendLabel;
     private static Label? _summaryContextLabel;
     private static PanelContainer? _summaryPanel;
     private static RichTextLabel? _summaryText;
@@ -243,6 +245,8 @@ internal static class SolverOverlay
     internal static string? BossHpStrategyHintTextForTesting => _bossHpStrategyHintButton?.Text;
     internal static string? ReviewSummaryTextForTesting => _reviewText?.Text;
     internal static string? SearchSummaryTextForTesting => _summaryText?.Text;
+    internal static string InCombatBackendBadgeTextForTesting => _engineBackendLabel?.Text ?? string.Empty;
+    internal static string InCombatBackendBadgeTooltipForTesting => _engineBackendBadge?.TooltipText ?? string.Empty;
     internal static double SearchProgressRatioForTesting => _lastSearchProgressRatio;
     internal static double ShownSearchProgressRatioForTesting => _shownSearchProgressRatio;
     internal static double ShownWorldlinesPerSecondForTesting => _shownWorldlinesPerSecond;
@@ -615,6 +619,11 @@ internal static class SolverOverlay
 
     public static void Show(Node host, string text)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _lastSnapshot = null;
         _preliminarySnapshot = null;
         _lastMessageText = text;
@@ -633,6 +642,11 @@ internal static class SolverOverlay
 
     public static void ShowDisabled(Node host)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _lastSnapshot = null;
         _preliminarySnapshot = null;
         _lastMessageText = null;
@@ -648,6 +662,11 @@ internal static class SolverOverlay
 
     public static void ShowSearchStopped(Node host)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _preliminarySnapshot = null;
         _lastMessageText = null;
         EnsureCreated(host);
@@ -676,6 +695,11 @@ internal static class SolverOverlay
 
     public static void ShowManualCalculationReady(Node host, bool hasPreviousCalculation)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _lastSnapshot = null;
         _preliminarySnapshot = null;
         _searchBestSnapshot = null;
@@ -693,6 +717,11 @@ internal static class SolverOverlay
 
     public static void ShowRetainedRoute(Node host)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         EnsureCreated(host);
         if (_lastSnapshot == null)
             throw new InvalidOperationException("保留路线必须先显示对应的搜索结果。");
@@ -717,6 +746,8 @@ internal static class SolverOverlay
         long reviewedWorldlinesBeforeSearch,
         SolverOverlaySnapshot? bestSnapshot = null)
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         _presentation = SolverOverlayPresentation.Searching;
         _waitingForNextTurnPlan = false;
         if (_layer == null || !GodotObject.IsInstanceValid(_layer) || !_layer.Visible)
@@ -850,6 +881,8 @@ internal static class SolverOverlay
 
     internal static void AdvanceSearchReadouts(double delta)
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (!SearchReadoutsActive())
             return;
         // Between progress reports the elapsed clock runs on frame time, but never more than a short
@@ -951,6 +984,11 @@ internal static class SolverOverlay
         long reviewedWorldlinesBeforeSearch,
         PotionRewardOutlook potionRewardOutlook = default)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _presentation = SolverOverlayPresentation.Searching;
         _waitingForNextTurnPlan = false;
         SolverController.InvalidateRenderedRouteAdoptionSeed();
@@ -1041,6 +1079,11 @@ internal static class SolverOverlay
 
     public static void ShowPreliminaryResult(Node host, SolverOverlaySnapshot snapshot)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _presentation = SolverOverlayPresentation.Searching;
         _waitingForNextTurnPlan = false;
         _preliminarySnapshot = snapshot;
@@ -1084,6 +1127,8 @@ internal static class SolverOverlay
 
     public static void ClearPreliminaryRefiningIndicator()
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (_preliminarySnapshot is not { } preliminary)
             return;
         _preliminarySnapshot = null;
@@ -1104,6 +1149,11 @@ internal static class SolverOverlay
 
     public static void ShowResult(Node host, SolverOverlaySnapshot snapshot)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _presentation = SolverOverlayPresentation.Ready;
         _waitingForNextTurnPlan = false;
         _preliminarySnapshot = null;
@@ -1276,6 +1326,11 @@ internal static class SolverOverlay
 
     public static void ShowDeploying(Node host, int turn, int actionCount)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _presentation = SolverOverlayPresentation.Deploying;
         _waitingForNextTurnPlan = false;
         _lastDeploymentTurn = turn;
@@ -1307,6 +1362,8 @@ internal static class SolverOverlay
 
     public static void ShowDeploymentStep(int turn, int completedActions, int actionCount, string? currentCardTitle)
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (_presentation != SolverOverlayPresentation.Deploying || _lastDeploymentTurn != turn
             || _lastSnapshot?.StartTurnNumber != turn)
             return;
@@ -1333,6 +1390,8 @@ internal static class SolverOverlay
 
     public static void ShowEndTurnDeploymentStep()
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (RouteRows[0] == null)
             return;
         RouteRows[0].SetEndTurnDeploymentState(active: true, completed: false);
@@ -1347,6 +1406,11 @@ internal static class SolverOverlay
 
     public static void ShowDeploymentComplete(Node host, int turn, int actionCount, bool endedTurn)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         if (_presentation != SolverOverlayPresentation.Deploying || _lastDeploymentTurn != turn
             || _lastSnapshot?.StartTurnNumber != turn)
         {
@@ -1383,6 +1447,11 @@ internal static class SolverOverlay
 
     public static void ShowWaitingForNextTurnPlan(Node host)
     {
+        if (Entry.IsLiveAutoPilotMode)
+        {
+            _initializationPending = false;
+            return;
+        }
         _presentation = SolverOverlayPresentation.ExecutedHistory;
         _waitingForNextTurnPlan = true;
         if (_lastSnapshot == null)
@@ -1407,6 +1476,7 @@ internal static class SolverOverlay
 
     public static void ShowFullAutoStoppedAtCombatEnd(int turn)
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         SetStatus(SolverText.Get("方案就绪"), Success, SolverText.Format($"第 {turn} 回合    全自动已暂停"));
         if (_summaryText != null)
         {
@@ -1417,6 +1487,7 @@ internal static class SolverOverlay
 
     public static void ShowFullAutoStoppedAtDeathTurn(int turn)
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         SetStatus(SolverText.Get("已暂停执行"), Danger, SolverText.Format($"第 {turn} 回合    预计死亡"));
         if (_summaryText != null)
         {
@@ -1430,6 +1501,7 @@ internal static class SolverOverlay
         int? previousProjectedBattleHpLost,
         int projectedBattleHpLost)
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         SetStatus(SolverText.Get("已暂停执行"), Danger, SolverText.Format($"第 {turn} 回合    重算后战损上升"));
         if (_summaryText != null)
         {
@@ -1447,6 +1519,7 @@ internal static class SolverOverlay
         int liveHpLoss,
         bool playerDead)
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         SetStatus(
             SolverText.Get("已暂停执行"),
             Danger,
@@ -1465,6 +1538,7 @@ internal static class SolverOverlay
 
     public static void RefreshControls()
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         if (_recalculateButton == null || _stopSearchButton == null || _adoptRouteButton == null
             || _freezeRouteButton == null
             || _executeButton == null || _fullAutoButton == null)
@@ -1472,6 +1546,7 @@ internal static class SolverOverlay
 
         RefreshFeedbackBanner();
         RefreshGuidanceHints();
+        RefreshInCombatBackendBadge();
 
         bool solverDisabled = SolverController.SolverDisabled;
         if (_solverEnabledButton != null)
@@ -1613,6 +1688,7 @@ internal static class SolverOverlay
 
     public static void Hide()
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         _ = CommitPendingGrowthStrategy();
         if (_layer != null && GodotObject.IsInstanceValid(_layer))
             _layer.Visible = false;
@@ -1620,6 +1696,7 @@ internal static class SolverOverlay
 
     public static void ApplyOverlayOpacity()
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         if (_panel == null || !GodotObject.IsInstanceValid(_panel))
             return;
         float opacity = Math.Clamp(SolverSettings.Current.OverlayOpacity, 0.25f, 1f);
@@ -1640,6 +1717,7 @@ internal static class SolverOverlay
 
     public static void ApplyConfiguredTheme()
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         if (_themeRefreshQueued)
             return;
         _themeRefreshQueued = true;
@@ -1679,6 +1757,8 @@ internal static class SolverOverlay
         _relicStrategyPanel = null;
         Array.Clear(RouteRows);
         _viewport = null;
+        _engineBackendBadge = null;
+        _engineBackendLabel = null;
         _rightResizeHandle = null;
         _bottomResizeHandle = null;
         _cornerResizeHandle = null;
@@ -1768,6 +1848,8 @@ internal static class SolverOverlay
 
     private static void EnsureCreated(Node host)
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (_layer != null && GodotObject.IsInstanceValid(_layer))
             return;
         Create(host);
@@ -2267,6 +2349,20 @@ internal static class SolverOverlay
             FontType.Bold);
         _summaryStatusBadge.AddChild(_summaryStateLabel);
         statusRow.AddChild(_summaryStatusBadge);
+        _engineBackendBadge = new PanelContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Pass,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            CustomMinimumSize = new Vector2(0, 24),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
+        };
+        _engineBackendLabel = CreateTextLabel(
+            SolverText.Get("引擎：HotKernel"),
+            SolverUiTokens.Type.Caption,
+            TextMuted,
+            FontType.Bold);
+        _engineBackendBadge.AddChild(_engineBackendLabel);
+        statusRow.AddChild(_engineBackendBadge);
         _summaryContextLabel = CreateTextLabel(
             string.Empty,
             SolverUiTokens.Type.Body,
@@ -2487,6 +2583,146 @@ internal static class SolverOverlay
         }
     }
 
+    private static void RefreshInCombatBackendBadge()
+    {
+        if (_engineBackendBadge == null || _engineBackendLabel == null)
+            return;
+
+        InCombatBackendDisplaySnapshot snap = !SolverController.IsSearching
+            && _presentation == SolverOverlayPresentation.Ready
+            && _lastSnapshot?.BackendDisplay is { } snapshotDisplay
+            ? snapshotDisplay
+            : InCombatSolverBackendState.CaptureCachedDisplaySnapshot(SolverSettings.Current.UseRustCombatKernel);
+
+        string text;
+        string summaryTooltip;
+        Color tone;
+        bool rustSucceededOrActive = false;
+
+        if (snap.ActiveBackend == InCombatBackendKind.RustKernel)
+        {
+            int? dop = snap.EffectiveParallelism;
+            text = dop is > 0
+                ? SolverText.Format($"引擎：Rust 内核（计算中 {dop.Value} 线程）")
+                : SolverText.Get("引擎：Rust 内核（计算中）");
+            summaryTooltip = dop is > 0
+                ? SolverText.Format($"当前正在使用原生 Rust 内核计算本场战斗（请求并行：{dop.Value} 线程）。")
+                : SolverText.Get("当前正在使用原生 Rust 内核计算本场战斗。");
+            tone = Accent;
+            rustSucceededOrActive = true;
+        }
+        else if (snap.LastUsedBackend == InCombatBackendKind.RustKernel
+                 && snap.UseRustKernel
+                 && snap.RustKernelHostEligible
+                 && string.IsNullOrEmpty(snap.LastFallbackCode))
+        {
+            int? dop = snap.EffectiveParallelism;
+            text = dop is > 0
+                ? SolverText.Format($"引擎：Rust 内核（{dop.Value} 线程）")
+                : SolverText.Get("引擎：Rust 内核");
+            summaryTooltip = dop is > 0
+                ? SolverText.Format($"本场战斗已使用原生 Rust 内核（有效并行：{dop.Value} 线程）。")
+                : SolverText.Get("原生 Rust 内核已在本场战斗启用。");
+            tone = Success;
+            rustSucceededOrActive = true;
+        }
+        else if (snap.ActiveBackend == InCombatBackendKind.None
+                 && snap.LastUsedBackend == InCombatBackendKind.None
+                 && snap.HasInstalledRustKernel
+                 && !snap.IsRustKernelCorrupt
+                 && snap.UseRustKernel
+                 && snap.RustKernelHostEligible
+                 && string.IsNullOrEmpty(snap.LastFallbackCode))
+        {
+            text = SolverText.Get("引擎：Rust 内核（就绪）");
+            summaryTooltip = SolverText.Get("原生 Rust 内核已就绪，将在本场战斗计算时优先使用。");
+            tone = Accent;
+            rustSucceededOrActive = true;
+        }
+        else if (snap.IsRustKernelCorrupt && snap.UseRustKernel)
+        {
+            text = SolverText.Get("引擎：Rust 内核异常（回退）");
+            summaryTooltip = SolverText.Get("原生 Rust 内核加载或校验失败，当前战斗已自动回退至 HotKernel。");
+            tone = Danger;
+        }
+        else
+        {
+            int? dop = snap.EffectiveParallelism;
+            text = (snap.ActiveBackend == InCombatBackendKind.HotKernel || snap.LastUsedBackend == InCombatBackendKind.HotKernel)
+                   && dop is > 0
+                ? SolverText.Format($"引擎：HotKernel（{dop.Value} 线程）")
+                : SolverText.Get("引擎：HotKernel");
+            if (snap.ActiveBackend == InCombatBackendKind.HotKernel)
+            {
+                summaryTooltip = SolverText.Get("当前正在使用 HotKernel 计算本场战斗。");
+                tone = !string.IsNullOrEmpty(snap.LastFallbackCode) ? Warning : Accent;
+            }
+            else if (!snap.UseRustKernel)
+            {
+                summaryTooltip = SolverText.Get("已按设置关闭战斗内 Rust 内核，当前使用 HotKernel。");
+                tone = TextMuted;
+            }
+            else if (!snap.HasInstalledRustKernel)
+            {
+                summaryTooltip = SolverText.Get("未安装 rust-kernel 组件，当前战斗使用 HotKernel。");
+                tone = TextMuted;
+            }
+            else if (!string.IsNullOrEmpty(snap.LastFallbackCode))
+            {
+                summaryTooltip = SolverText.Get("本次战斗已回退至 HotKernel。");
+                tone = Warning;
+            }
+            else if (!snap.RustKernelHostEligible)
+            {
+                summaryTooltip = SolverText.Get("当前战斗条件超出 Rust 内核支持范围，已自动使用 HotKernel。");
+                tone = TextMuted;
+            }
+            else
+            {
+                summaryTooltip = SolverText.Get("当前战斗使用 HotKernel。");
+                tone = TextMuted;
+            }
+        }
+
+        string installStatus = snap.IsRustKernelCorrupt
+            ? SolverText.Get("组件状态：rust-kernel 校验异常")
+            : SolverText.Get(snap.HasInstalledRustKernel
+                ? "组件状态：rust-kernel 已安装"
+                : "组件状态：rust-kernel 未安装");
+
+        string tooltip = $"{summaryTooltip}\n{installStatus}";
+        if (!rustSucceededOrActive)
+        {
+            string? reasonCode = !string.IsNullOrEmpty(snap.LastFallbackCode)
+                ? snap.LastFallbackCode
+                : !string.IsNullOrEmpty(snap.RustKernelHostExclusionCode)
+                    ? snap.RustKernelHostExclusionCode
+                    : snap.LastExclusionCode;
+            string? rawDetail = !string.IsNullOrEmpty(snap.LastFallbackCode)
+                ? snap.LastFallbackDetail
+                : !string.IsNullOrEmpty(snap.RustKernelHostExclusionCode)
+                    ? snap.RustKernelHostExclusionDetail
+                    : snap.LastExclusionDetail;
+            if (!string.IsNullOrEmpty(reasonCode))
+            {
+                string detailSuffix = string.IsNullOrWhiteSpace(rawDetail)
+                    ? reasonCode
+                    : $"{reasonCode}: {(rawDetail.Length <= 160 ? rawDetail : rawDetail[..157] + "...")}";
+                tooltip += "\n" + SolverText.Format($"回退原因：{detailSuffix}");
+            }
+        }
+
+        _engineBackendLabel.Text = text;
+        _engineBackendLabel.AddThemeColorOverride("font_color", tone);
+        _engineBackendBadge.TooltipText = tooltip;
+        _engineBackendBadge.AddThemeStyleboxOverride("panel", SolverUiTokens.CreateBox(
+            SolverUiTokens.Palette.SurfaceRaised,
+            SolverUiTokens.Palette.BorderSubtle,
+            SolverUiTokens.Radius.Small,
+            horizontalPadding: SolverUiTokens.Spacing.Sm,
+            verticalPadding: 2));
+    }
+
     private static void SetMessageContent(string text)
     {
         if (_summaryPanel != null)
@@ -2560,6 +2796,7 @@ internal static class SolverOverlay
 
     internal static void RefreshGuidanceHints(bool? speedXPresentForTesting = null)
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         SolverSettingsData settings = SolverSettings.Current;
         SetGuidanceHint(
             _speedXWarningButton,
@@ -2602,12 +2839,16 @@ internal static class SolverOverlay
     {
         // 呈现路径完成后消费初始化请求，并应用用户选择的可见性。
         _initializationPending = false;
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         if (_layer != null)
             _layer.Visible = !_userHiddenFromShortcut;
     }
 
     internal static bool ToggleVisibilityFromShortcut()
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return false;
         CombatState? state = CombatManager.Instance.DebugOnlyGetState();
         if (_layer == null
             || !GodotObject.IsInstanceValid(_layer)
@@ -2724,6 +2965,7 @@ internal static class SolverOverlay
 
     public static void RefreshBossHpStrategyHint()
     {
+        if (Entry.IsLiveAutoPilotMode) return;
         if (_bossHpStrategyHintButton == null)
             return;
         SolverSettingsData settings = SolverSettings.Current;

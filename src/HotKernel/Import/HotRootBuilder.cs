@@ -285,6 +285,7 @@ internal static partial class HotRootBuilder
         hot.RosterCount = (byte)enemies.Count;
         string[] enemySlotNames = new string[enemies.Count];
         string[] enemyMonsterEntries = new string[enemies.Count];
+        uint[] rootEnemyCombatIds = new uint[enemies.Count];
 
         for (int i = 0; i < enemies.Count; i++)
         {
@@ -295,6 +296,7 @@ internal static partial class HotRootBuilder
             enemyMonsterEntries[i] = enemy.Monster?.Id.Entry ?? "null";
 
             hot.Enemies[i] = BuildLiveEnemy(ctx, state, enemy, enemySlot: (byte)i, isBoss, isElite);
+            rootEnemyCombatIds[i] = hot.Enemies[i].Vital.CombatId;
         }
 
         // Pre-compile spawnable monster closure via Encounter.AllPossibleMonsters, enemy death-spawn powers, and BFS.
@@ -438,6 +440,76 @@ internal static partial class HotRootBuilder
         // Watcher fork：观者的隐藏状态（上一张打出的牌、冥想延后回手、猛虎下山推迟的抽牌）。
         HotWatcherImport.CaptureState(state, player, ref hot, cardToUid);
 
+        // Escaped thieves (STS2 0.114.0 CreatureCmd.Escape:828 clears Powers before CreatureEscaped,
+        // while PlayerMapPointHistoryEntry tracks exact unreturned StolenLoot / GoldStolen).
+        // Inspect any powers still present on EscapedCreatures first, then reconcile remaining
+        // unreturned stolen loot from the room's PlayerMapPointHistoryEntry without fabricating values.
+        if (state.EscapedCreatures.Count > 0)
+        {
+            bool hasEscapedGoldThief = false;
+            bool hasEscapedCardThief = false;
+            foreach (Creature escaped in state.EscapedCreatures)
+            {
+                if (escaped.Monster is MegaCrit.Sts2.Core.Models.Monsters.FatGremlin
+                    or MegaCrit.Sts2.Core.Models.Monsters.GremlinMerc)
+                {
+                    hasEscapedGoldThief = true;
+                }
+                else if (escaped.Monster is MegaCrit.Sts2.Core.Models.Monsters.ThievingHopper)
+                {
+                    hasEscapedCardThief = true;
+                }
+
+                foreach (PowerModel power in escaped.Powers)
+                {
+                    if (power.Amount == 0)
+                        continue;
+                    switch (power)
+                    {
+                        case ThieveryPower thievery:
+                        {
+                            int stolenGold = Math.Max(0, thievery.DynamicVars.Gold.IntValue);
+                            if (stolenGold > 0)
+                                hot.OutstandingStolenGold += stolenGold;
+                            break;
+                        }
+                        case HeistPower heist when heist.Amount > 0:
+                            hot.OutstandingStolenGold += heist.Amount;
+                            break;
+                        case SwipePower swipe when swipe.StolenCard?.DeckVersion != null:
+                            hot.OutstandingStolenCards++;
+                            break;
+                    }
+                }
+            }
+
+            if (hasEscapedGoldThief || hasEscapedCardThief)
+            {
+                MegaCrit.Sts2.Core.Runs.PlayerMapPointHistoryEntry? historyEntry =
+                    state.RunState.CurrentMapPointHistoryEntry?.GetEntry(player.NetId);
+                if (historyEntry != null && historyEntry.StolenLoot > 0)
+                {
+                    int missingLoot = historyEntry.StolenLoot - (hot.OutstandingStolenGold + hot.OutstandingStolenCards);
+                    if (missingLoot > 0)
+                    {
+                        if (hasEscapedGoldThief)
+                        {
+                            int escapedGold = Math.Min(missingLoot, Math.Max(0, historyEntry.GoldStolen - hot.OutstandingStolenGold));
+                            if (escapedGold > 0)
+                            {
+                                hot.OutstandingStolenGold += escapedGold;
+                                missingLoot -= escapedGold;
+                            }
+                        }
+                        if (missingLoot > 0 && hasEscapedCardThief)
+                        {
+                            hot.OutstandingStolenCards += missingLoot;
+                        }
+                    }
+                }
+            }
+        }
+
         // Combat history counters & melodies
         CaptureLiveHistoryAndMelodies(state, player, ref hot);
         if (hot.Counters[(int)HotCounterSlot.ShivPlaysFinishedThisTurn] > 0)
@@ -508,7 +580,9 @@ internal static partial class HotRootBuilder
         hot.Rng[(int)HotRngStream.Niche] = HotImportSupport.CaptureRng(state.RunState.Rng.Niche);
         hot.Rng[(int)HotRngStream.NonCombatGeneration] = HotImportSupport.CaptureRng(player.PlayerRng.NonCombatGeneration);
 
-        HotCombatRulesSnapshot rulesSnapshot = HotCombatRulesSnapshot.Capture(state);
+        bool hasMurderousModifier = state.Modifiers.Any(static m => m is MegaCrit.Sts2.Core.Models.Modifiers.Murderous)
+            || state.RunState.Modifiers.Any(static m => m is MegaCrit.Sts2.Core.Models.Modifiers.Murderous);
+        HotCombatRulesSnapshot rulesSnapshot = HotCombatRulesSnapshot.Capture(state, hasMurderousModifier);
         CardMultiplayerConstraint mpConstraint = state.RunState.CardMultiplayerConstraint;
         List<CardPoolModel> otherCharPools = player.UnlockState.CharacterCardPools.ToList();
         if (otherCharPools.Count > 1)
@@ -559,6 +633,7 @@ internal static partial class HotRootBuilder
             baseOrbSlotCount,
             enemySlotNames,
             enemyMonsterEntries,
+            rootEnemyCombatIds,
             rootPets,
             rootAllyOwnerSlots,
             pools,
@@ -598,6 +673,7 @@ internal static partial class HotRootBuilder
         byte baseOrbSlotCount,
         string[] enemySlotNames,
         string[] enemyMonsterEntries,
+        uint[] rootEnemyCombatIds,
         List<HotRootPetSnapshot> rootPets,
         List<byte> rootAllyOwnerSlots,
         FrozenGenerationPools pools,
@@ -834,6 +910,7 @@ internal static partial class HotRootBuilder
             BaseOrbSlotCount = baseOrbSlotCount,
             EnemySlotNames = enemySlotNames,
             EnemyMonsterEntries = enemyMonsterEntries,
+            RootEnemyCombatIds = rootEnemyCombatIds,
             RootPets = rootPets.ToArray(),
             RootAllyOwnerSlots = rootAllyOwnerSlots.ToArray(),
             CoverageManifest = coverage,
@@ -1504,10 +1581,12 @@ internal static partial class HotRootBuilder
 
             case ToricToughnessPower toricToughness:
             {
-                // 0.113.1 ToricToughnessPower.cs:22-43: preserve Block floor (Aux0) and hundredths (Aux1).
+                // 0.114.0 ToricToughnessPower.cs:22-43: preserve Block floor (Aux0) and hundredths (Aux1).
+                // Clear Aux1 when scaled value exceeds int.MaxValue so HotContinuationStamp falls back to exact Aux0.
                 decimal toricBlock = toricToughness.DynamicVars.Block.BaseValue;
                 aux0 = (int)Math.Clamp(toricBlock, 0m, int.MaxValue);
-                aux1 = (int)Math.Clamp(Math.Round(toricBlock * 100m, MidpointRounding.AwayFromZero), 0m, int.MaxValue);
+                decimal scaled = Math.Round(toricBlock * 100m, MidpointRounding.AwayFromZero);
+                aux1 = scaled >= 0m && scaled <= int.MaxValue ? (int)scaled : 0;
                 break;
             }
 
@@ -1535,6 +1614,24 @@ internal static partial class HotRootBuilder
                 // 0.113.1 PaleBlueDotPower.cs:18-70: preserve alreadyActivatedThisTurn (BoolAux).
                 if (paleBlueDot.GetInternalData<PaleBlueDotPower.Data>().alreadyActivatedThisTurn)
                     pFlags |= HotPowerFlags.BoolAux;
+                break;
+
+            case ThieveryPower thievery:
+                // STS2 0.114.0 ThieveryPower.cs:19-28: preserve accumulated stolen gold in Aux0 (used by
+                // SurprisePower -> HeistPower transfer & HotContinuationStamp) and root OutstandingStolenGold.
+                aux0 = Math.Max(0, thievery.DynamicVars.Gold.IntValue);
+                if (ownerSlot >= 3 && aux0 > 0)
+                    hot.OutstandingStolenGold += aux0;
+                break;
+
+            case HeistPower heist:
+                if (ownerSlot >= 3 && heist.Amount > 0)
+                    hot.OutstandingStolenGold += heist.Amount;
+                break;
+
+            case SwipePower swipe:
+                if (ownerSlot >= 3 && swipe.StolenCard?.DeckVersion != null)
+                    hot.OutstandingStolenCards++;
                 break;
 
             case StretchPower stretch:
@@ -1616,6 +1713,7 @@ internal static partial class HotRootBuilder
             Rampage rampage => (int)rampage.ExtraDamageFromPlays,
             TheScythe scythe => scythe.IncreasedDamage,
             ShowOff showOff => ((short)showOff.CurrentAim & 0xFFFF) | (((short)showOff.IncreasedAim & 0xFFFF) << 16),
+            Wither wither => wither._fakeUpgradeLevel,
             Bounce or ThrummingHatchet or Bolas => CaptureReturnNextTurnLastPlayTurn(card),
             _ => 0,
         };
@@ -2308,6 +2406,24 @@ internal static partial class HotRootBuilder
                 {
                     return existingId;
                 }
+                if (existing.PowerId == HotPowerId.ToricToughnessPower
+                    && existing.OrderedVarNames.Length == 1 && varNames.Length == 1
+                    && existing.OrderedVarNames[0] == "Block" && varNames[0] == "Block"
+                    && existing.Type == power.Type
+                    && existing.StackType == power.StackType
+                    && existing.InstanceType == power.InstanceType)
+                {
+                    return existingId;
+                }
+                if (existing.PowerId == HotPowerId.ThieveryPower
+                    && existing.OrderedVarNames.Length == 1 && varNames.Length == 1
+                    && existing.OrderedVarNames[0] == "Gold" && varNames[0] == "Gold"
+                    && existing.Type == power.Type
+                    && existing.StackType == power.StackType
+                    && existing.InstanceType == power.InstanceType)
+                {
+                    return existingId;
+                }
                 if (existing.OrderedVarNames.Length == 0 && varNames.Length == 0 && existing.Type == power.Type
                     && existing.StackType == power.StackType && existing.InstanceType == power.InstanceType)
                 {
@@ -2367,7 +2483,7 @@ internal static partial class HotRootBuilder
                 : null;
 
             bool canReuseCanonical = dupeKey == null
-                && liveCard.CurrentUpgradeLevel <= 1
+                && (liveCard.CurrentUpgradeLevel <= 1 || canonical.MaxUpgradeLevel > 1)
                 && liveCard.Type == canonical.Type
                 && liveCard.TargetType == canonical.Target
                 && liveCard.GainsBlock == canonical.GainsBlock
@@ -2405,7 +2521,7 @@ internal static partial class HotRootBuilder
                         if (whole >= short.MinValue && whole <= short.MaxValue
                             && (frac != 0m
                                 ? (cardUid != 0 && DecimalScaleMatches(expected + (short)whole + frac, actual))
-                                : DecimalScaleMatches(expected, actual)))
+                                : DecimalScaleMatches(expected + (short)whole, actual)))
                         {
                             d0 = (short)whole;
                             d0Frac = frac;

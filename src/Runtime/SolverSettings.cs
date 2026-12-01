@@ -77,6 +77,7 @@ internal sealed record SolverSettingsData
     public int? LegacyDeepMaxHandChoiceBranchesPerAction { get => null; init { if (!SearchMaxHandChoiceBranchesPerAction.HasValue) SearchMaxHandChoiceBranchesPerAction = value; } }
     public bool SolverDisabled { get; init; }
     public bool AutomaticCalculationEnabled { get; init; } = true;
+    public bool UseRustCombatKernel { get; init; } = true;
     public bool AutoEnableFullAuto { get; init; }
     public bool OnlineStatisticsEnabled { get; init; } = true;
     public bool StopFullAutoOnCombatEnd { get; init; }
@@ -169,6 +170,7 @@ internal sealed record SolverSettingsSnapshot(
     public PotionHpThresholds PotionThresholds { get; init; } = PotionHpThresholds.Default;
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
     public bool AdaptiveEscalationEnabled { get; init; } = true;
+    public bool UseRustCombatKernel { get; init; } = true;
 }
 
 internal static class SolverSettings
@@ -241,6 +243,8 @@ internal static class SolverSettings
                 ?? throw new InvalidDataException("CombatSolver settings file contained null.")
             : new SolverSettingsData();
         SolverSettingsData migrated = ApplyCurrentPerformanceMigration(loaded);
+        if (Entry.IsLiveAutoPilotMode)
+            migrated = migrated with { UseRustCombatKernel = false };
         Validate(migrated);
         lock (Sync)
         {
@@ -275,6 +279,7 @@ internal static class SolverSettings
             $"ignore_long_term_rewards={migrated.IgnoreLongTermRewards.ToString().ToLowerInvariant()} " +
             $"brightest_flame_max_hp_loss_limit={migrated.BrightestFlameMaxHpLossLimit?.ToString() ?? "-"} " +
             $"max_combat_solve_seconds={effective.MaxCombatSolveSeconds} " +
+            $"use_rust_combat_kernel={migrated.UseRustCombatKernel} " +
             $"max_dop={effective.SearchMaxDegreeOfParallelism} " +
             $"search_budget_ms={effective.Profile.SoftTimeBudgetMilliseconds} " +
             $"deployment_fast_mode={migrated.DeploymentFastMode} " +
@@ -333,6 +338,7 @@ internal static class SolverSettings
             PotionThresholds = ResolvePotionThresholds(data),
             MaxCombatSolveSeconds = data.MaxCombatSolveSeconds,
             AdaptiveEscalationEnabled = true,
+            UseRustCombatKernel = data.UseRustCombatKernel,
         };
     }
 
@@ -514,6 +520,19 @@ internal static class SolverSettings
             _current = data;
     }
 
+    internal static void ApplyInMemoryOverride(SolverSettingsData data)
+    {
+        Validate(data);
+        lock (Sync)
+            _current = data;
+    }
+
+    internal static SolverSettingsData CreateLiveDefaults()
+        => CreateCurrentDefaults() with
+        {
+            UseRustCombatKernel = false,
+        };
+
     internal static SolverSettingsData RoundTripForTesting(SolverSettingsData data)
         => JsonSerializer.Deserialize<SolverSettingsData>(
                JsonSerializer.Serialize(data, JsonOptions),
@@ -573,6 +592,8 @@ internal static class SolverSettings
 
     private static void SaveLocked(SolverSettingsData data)
     {
+        if (Entry.IsLiveAutoPilotMode)
+            return;
         string path = ProjectSettings.GlobalizePath(SettingsUri);
         string directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException("CombatSolver settings path has no directory.");

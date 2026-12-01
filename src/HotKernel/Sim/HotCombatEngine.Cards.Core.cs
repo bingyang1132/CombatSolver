@@ -32,7 +32,7 @@ internal static partial class HotCombatEngine
         decimal result = calcBase + calcExtra * mult;
         // STS2 0.113.1 CalculatedVar.Calculate returns unclamped base + extra * mult (e.g. PreciseCut
         // can go negative when remaining hand >= 9 so Vigorous/Strength apply before final >= 0 clamp).
-        return (int)Math.Floor(result);
+        return (int)Math.Clamp(Math.Floor(result), int.MinValue, int.MaxValue);
     }
 
     internal static decimal EvaluateCalcVarMultiplier(
@@ -668,7 +668,7 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (shouldTriggerFatal && !scratch.NeedsChoice && (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
                 {
-                    int maxHpGain = GetNamedVarInt(in playedCard, def, "MaxHp", magic > 0 ? magic : 3);
+                    int maxHpGain = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "MaxHp", magic > 0 ? magic : 3);
                     GainMaxHp(ref s, ref cold, rules, scratch, 0, maxHpGain);
                     if ((s.Player.Flags & HotCreatureFlags.Alive) != 0)
                         s.Growth[2]++;
@@ -866,10 +866,13 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice)
                 {
-                    int curIdx = s.PlayStart + playOffsetInPlay;
-                    int inc = GetNamedVarInt(in playedCard, def, "Increase", magic > 0 ? magic : 5);
-                    s.Cards[curIdx].Var0Delta = (short)(s.Cards[curIdx].Var0Delta + inc);
-                    s.Cards[curIdx].CardPrivate += inc;
+                    int curIdx = RefreshCardIdxByUid(in s, s.PlayStart + playOffsetInPlay, playedCard.CardUid);
+                    if (curIdx >= 0)
+                    {
+                        int inc = GetNamedVarInt(in s.Cards[curIdx], def, "Increase", magic > 0 ? magic : 5);
+                        s.Cards[curIdx].Var0Delta = (short)(s.Cards[curIdx].Var0Delta + inc);
+                        s.Cards[curIdx].CardPrivate += inc;
+                    }
                 }
                 break;
 
@@ -994,12 +997,14 @@ internal static partial class HotCombatEngine
                         int curPlay = RefreshCardIdxByUid(in s, s.PlayStart + playOffsetInPlay, playedCard.CardUid);
                         if (curPlay >= 0)
                         {
-                            ushort thrashUid = s.Cards[curPlay].CardUid;
-                            decimal totalAdd = HotColdSidecar.GetDecimalVarDelta(cold, thrashUid) + modifiedDmg;
-                            decimal wholeDecimal = Math.Truncate(totalAdd);
-                            int wholePart = (int)wholeDecimal;
-                            decimal remainder = totalAdd - wholeDecimal;
-                            s.Cards[curPlay].Var0Delta = (short)(s.Cards[curPlay].Var0Delta + wholePart);
+                            ushort thrashUid = EnsureCardUid(ref s, curPlay);
+                            decimal totalDelta = s.Cards[curPlay].Var0Delta
+                                + HotColdSidecar.GetDecimalVarDelta(cold, thrashUid)
+                                + modifiedDmg;
+                            decimal wholeDecimal = Math.Truncate(totalDelta);
+                            short clampedShort = (short)Math.Clamp(wholeDecimal, short.MinValue, short.MaxValue);
+                            decimal remainder = totalDelta - clampedShort;
+                            s.Cards[curPlay].Var0Delta = clampedShort;
                             HotColdSidecar.SetDecimalVarDelta(ref cold, thrashUid, remainder);
                         }
                         ExhaustCard(ref s, ref cold, rules, scratch, chosenIdx, causedByEthereal: false);
@@ -1247,12 +1252,26 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.Expose:
                 if (IsValidEnemyTarget(in s, targetEnemySlot))
                 {
+                    // STS2 0.114.0 Expose.cs:38-44: snapshot Power (Vulnerable amount) BEFORE LoseBlock / AfterBlockBroken.
+                    int vulnAmt = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Power", magic > 0 ? magic : 2);
                     byte eSlot = (byte)(3 + targetEnemySlot);
+                    int prevBlock = s.Enemies[targetEnemySlot].Vital.Block;
                     s.Enemies[targetEnemySlot].Vital.Block = 0;
+                    if (prevBlock > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockBroken) != 0)
+                    {
+                        HotHookArgs breakArgs = new()
+                        {
+                            ActorSlot = 0,
+                            TargetSlot = eSlot,
+                        };
+                        DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockBroken, ref breakArgs);
+                        if (scratch.NeedsChoice)
+                            return;
+                    }
                     ushort artId = rules.ArtifactPowerDefId != 0 ? rules.ArtifactPowerDefId : rules.GetPowerDefId(HotPowerId.ArtifactPower);
                     if (artId != 0 && GetPowerAmount(in s, eSlot, artId) > 0)
                         SetPowerAmount(ref s, rules, eSlot, artId, 0);
-                    ApplyPowerById(ref s, ref cold, rules, scratch, eSlot, 0, HotPowerId.VulnerablePower, GetNamedVarInt(in playedCard, def, "Power", magic > 0 ? magic : 2), isCardSource: true);
+                    ApplyPowerById(ref s, ref cold, rules, scratch, eSlot, 0, HotPowerId.VulnerablePower, vulnAmt, isCardSource: true);
                 }
                 break;
 
@@ -1437,6 +1456,7 @@ internal static partial class HotCombatEngine
                                 clone.Flags |= HotCardFlags.IsSlyThisTurn;
                             clone.Flags |= HotCardFlags.IsClone;
                             clone.ExtraReplayThisTurn = 0;
+                            ClearPerInstanceHistoryOnClone(ref clone, rules);
                             CleanupDetachedCardTurnEndCosts(ref clone, srcUid, ref cold);
                             int detachedIdx = AddDetachedCard(ref cold, in clone);
                             AddPowerInstance(ref s, rules, 0, 0, nmId, 3, aux0: detachedIdx, aux1: 0, auxCardUid: 0);
@@ -1617,6 +1637,7 @@ internal static partial class HotCombatEngine
                     copy.DampenOrigUpg = 0;
                     copy.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
                     copy.Flags |= HotCardFlags.IsClone;
+                    ClearPerInstanceHistoryOnClone(ref copy, rules);
                     CostSetThisCombat(ref copy, ref cold, 0);
                     AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in copy, HotPileKind.Discard, -1, createdByPlayer: true);
                 }
@@ -1698,7 +1719,7 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
                 if (!scratch.NeedsChoice)
                 {
-                    int inc = GetNamedVarInt(in playedCard, def, "Increase", magic > 0 ? magic : 2);
+                    int inc = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Increase", magic > 0 ? magic : 2);
                     int total = s.TotalCardCount;
                     for (int i = 0; i < total; i++)
                     {
@@ -2300,9 +2321,13 @@ internal static partial class HotCombatEngine
 
             case HotCustomCardId.Catastrophe:
             {
-                int count = GetNamedVarInt(in playedCard, def, "Cards", upgrade > 0 ? 3 : 2);
                 Span<ushort> drawUids = stackalloc ushort[HotLimits.MaxCards];
-                for (int i = 0; i < count && !IsOverOrEnding(in s) && !scratch.NeedsChoice; i++)
+                // STS2 0.114.0 Catastrophe.cs:23 evaluates DynamicVars.Cards.IntValue live on every iteration
+                // (e.g. killing MagiKnight mid-loop clears DampenPower and upgrades Catastrophe +0 -> +1, raising 2 -> 3).
+                for (int i = 0;
+                    i < GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Cards", upgrade > 0 ? 3 : 2)
+                        && !IsOverOrEnding(in s) && !scratch.NeedsChoice;
+                    i++)
                 {
                     int playableCount = 0;
                     int drawStart = s.DrawStart;
@@ -2536,6 +2561,7 @@ internal static partial class HotCombatEngine
                         copy.DampenOrigUpg = 0;
                         copy.Flags &= ~(HotCardFlags.HasDeckVersion | HotCardFlags.RemovedFromState | HotCardFlags.ExhaustOnNextPlay | HotCardFlags.IsDupe | HotCardFlags.FetchPlayedThisTurn);
                         copy.Flags |= HotCardFlags.IsClone;
+                        ClearPerInstanceHistoryOnClone(ref copy, rules);
                         HotColdSidecar.CloneDecimalVar(ref cold, tpl.CardUid, copy.CardUid);
                         AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in copy, HotPileKind.Hand, -1, createdByPlayer: true);
                     }
@@ -2681,7 +2707,9 @@ internal static partial class HotCombatEngine
                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, hits, powered: true);
                 if (!scratch.NeedsChoice)
                 {
-                    int inc = GetNamedVarInt(in playedCard, def, "Increase", magic > 0 ? magic : 1);
+                    // STS2 0.114.0 Maul.cs:54 reads live DynamicVars["Increase"] AFTER the attack
+                    // (e.g. killing MagiKnight clears DampenPower and restores +1 -> Increase = 3).
+                    int inc = GetLiveNamedVarInt(in s, s.PlayStart + playOffsetInPlay, in playedCard, def, "Increase", magic > 0 ? magic : 1);
                     int total = s.TotalCardCount;
                     for (int i = 0; i < total; i++)
                     {
@@ -2881,7 +2909,7 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.SecretWeapon:
             case HotCustomCardId.Wish:
             {
-                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, playedCard.CardDefId, cardId, out int idx))
+                if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, playedCard.CardDefId, cardId, out int idx, cold: cold))
                     return;
                 if (idx >= 0)
                     MoveCardToHandOrDiscard(ref s, idx);
@@ -2917,7 +2945,7 @@ internal static partial class HotCombatEngine
                     }
                     else if (takeCount > 1)
                     {
-                        if (!RequestChoiceFiltered(ref s, scratch, HotChoiceKind.DrawPile, playedCard.CardDefId, 1, 1, drawUids[..takeCount], out HotChoiceSelection sel))
+                        if (!RequestChoiceFiltered(ref s, scratch, HotChoiceKind.DrawPile, playedCard.CardDefId, 1, 1, drawUids[..takeCount], out HotChoiceSelection sel, cold: cold))
                             return;
                         int idx = FindCardIndexByUid(in s, HotPileKind.Draw, sel.CardUidOrIndex);
                         if (idx >= 0)
@@ -2953,7 +2981,7 @@ internal static partial class HotCombatEngine
                     int curIdx = RefreshCardIdxByUid(in s, s.PlayStart + playOffsetInPlay, playedCard.CardUid);
                     if (curIdx >= 0)
                     {
-                        int inc = GetNamedVarInt(in playedCard, def, "Increase", upgrade > 0 ? 15 : 10);
+                        int inc = GetNamedVarInt(in s.Cards[curIdx], def, "Increase", s.Cards[curIdx].UpgradeLevel > 0 ? 15 : 10);
                         s.Cards[curIdx].Var0Delta = (short)(s.Cards[curIdx].Var0Delta + inc);
                     }
                 }
@@ -3697,7 +3725,7 @@ internal static partial class HotCombatEngine
     /// skips <c>RequestChoice</c> when <c>eligibleCount &lt;= 1</c> and directly returns the sole eligible
     /// index (or <c>-1</c> if none).
     /// </summary>
-    private static bool TrySelectMandatorySingleCard(
+    internal static bool TrySelectMandatorySingleCard(
         ref CombatHotState s,
         HotRules rules,
         HotExecScratch scratch,
@@ -3705,7 +3733,8 @@ internal static partial class HotCombatEngine
         HotChoiceKind choiceKind,
         ushort sourceCardDefId,
         HotCustomCardId filterSource,
-        out int selectedIdx)
+        out int selectedIdx,
+        HotColdSidecar? cold = null)
     {
         int eligible = CountEligibleCardsInPile(in s, rules, pile, filterSource, out int firstIdx);
         if (eligible == 0)
@@ -3718,7 +3747,7 @@ internal static partial class HotCombatEngine
             selectedIdx = firstIdx;
             return true;
         }
-        if (!RequestChoice(ref s, scratch, choiceKind, sourceCardDefId, 1, 1, out HotChoiceSelection sel))
+        if (!RequestChoice(ref s, scratch, choiceKind, sourceCardDefId, 1, 1, out HotChoiceSelection sel, cold: cold))
         {
             selectedIdx = -1;
             return false;
@@ -3765,7 +3794,22 @@ internal static partial class HotCombatEngine
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int GetNamedVarInt(in HotCard card, HotCardDef def, string name, int fallback)
-        => (int)Math.Truncate(GetNamedVarDecimal(in card, def, name, fallback));
+        => (int)Math.Clamp(Math.Truncate(GetNamedVarDecimal(in card, def, name, fallback)), int.MinValue, int.MaxValue);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetLiveNamedVarInt(
+        in CombatHotState s,
+        int hintIdx,
+        in HotCard fallbackCard,
+        HotCardDef def,
+        string name,
+        int fallback)
+    {
+        int idx = RefreshCardIdxByUid(in s, hintIdx, fallbackCard.CardUid);
+        return idx >= 0
+            ? GetNamedVarInt(in s.Cards[idx], def, name, fallback)
+            : GetNamedVarInt(in fallbackCard, def, name, fallback);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int FindNamedVarIndex(string[] sortedNames, string target)

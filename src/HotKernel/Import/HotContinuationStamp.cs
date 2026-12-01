@@ -83,12 +83,12 @@ internal static class HotContinuationStamp
             ref readonly HotEnemy enemy = ref state.Enemies[enemySlot];
             string monsterEntry = enemy.MonsterDefId > 0 && enemy.MonsterDefId < rules.Monsters.Length
                 ? rules.Monsters[enemy.MonsterDefId].Entry
-                : (enemySlot < rules.EnemyMonsterEntries.Length
+                : (rules.IsRootEnemySlot(enemySlot, enemy.Vital.CombatId) && enemySlot < rules.EnemyMonsterEntries.Length
                     ? rules.EnemyMonsterEntries[enemySlot]
                     : "null");
             string slotName = resolvedSlotNames != null
                 ? resolvedSlotNames[enemySlot]
-                : (enemySlot < rules.EnemySlotNames.Length ? rules.EnemySlotNames[enemySlot] : "-");
+                : (rules.IsRootEnemySlot(enemySlot, enemy.Vital.CombatId) ? rules.EnemySlotNames[enemySlot] : "-");
             string moveId = ResolveMoveId(rules, enemy.MonsterDefId, enemy.CurrentMoveNode);
 
             text.Append(";E").Append(idx).Append('=')
@@ -828,7 +828,7 @@ internal static class HotContinuationStamp
                         int srcIdx = FindCardIndexByUid(in state, p.AuxCardUid);
                         if (srcIdx >= 0)
                         {
-                            HotCard nmCard = PrepareNightmareSelectedCard(in state.Cards[srcIdx], cold, out HotColdSidecar? nmCold);
+                            HotCard nmCard = PrepareNightmareSelectedCard(in state.Cards[srcIdx], cold, rules, out HotColdSidecar? nmCold);
                             AppendCard(text, in nmCard, nmCold, rules);
                         }
                         else if (p.Aux0 > 0 && p.Aux0 < rules.Cards.Length)
@@ -938,6 +938,7 @@ internal static class HotContinuationStamp
     private static HotCard PrepareNightmareSelectedCard(
         in HotCard source,
         HotColdSidecar? cold,
+        HotRules rules,
         out HotColdSidecar? adjustedCold)
     {
         // Match NightmarePower.SetSelectedCard: CreateClone() + ClearAffliction() + EndOfTurnCleanup().
@@ -947,11 +948,13 @@ internal static class HotContinuationStamp
             | HotCardFlags.ExhaustOnNextPlay
             | HotCardFlags.SingleTurnRetain
             | HotCardFlags.IsSlyThisTurn
-            | HotCardFlags.IsDupe);
+            | HotCardFlags.IsDupe
+            | HotCardFlags.FetchPlayedThisTurn);
         copy.Flags |= HotCardFlags.IsClone;
         copy.AfflId = 0;
         copy.AfflAmt = 0;
         copy.ExtraReplayThisTurn = 0;
+        HotCombatEngine.ClearPerInstanceHistoryOnClone(ref copy, rules);
 
         if ((copy.Flags & HotCardFlags.HasCostOverflow) == 0)
         {
@@ -1014,7 +1017,7 @@ internal static class HotContinuationStamp
         {
             byte eSlot = state.ActiveEnemyRoster[i];
             orderedRoster[i] = eSlot;
-            if (eSlot >= rules.EnemySlotNames.Length)
+            if (!rules.IsRootEnemySlot(eSlot, state.Enemies[eSlot].Vital.CombatId))
                 hasSummoned = true;
         }
 
@@ -1026,11 +1029,11 @@ internal static class HotContinuationStamp
         string[] encounterSlots = rules.EncounterSlots;
         ulong occupiedMask = 0UL;
 
-        // Pass 1: root enemies keep their exact captured SlotName.
+        // Pass 1: surviving root enemies (matching root CombatId) keep their exact captured SlotName.
         for (int i = 0; i < rosterCount; i++)
         {
             byte eSlot = orderedRoster[i];
-            if (eSlot < rules.EnemySlotNames.Length)
+            if (rules.IsRootEnemySlot(eSlot, state.Enemies[eSlot].Vital.CombatId))
             {
                 string name = rules.EnemySlotNames[eSlot];
                 slotNames[eSlot] = name;
@@ -1038,11 +1041,11 @@ internal static class HotContinuationStamp
             }
         }
 
-        // Pass 2: summoned enemies with an explicit encounter slot index recorded in AiRegs[2] (1-based).
+        // Pass 2: summoned enemies (including reclaimed root slots) with an explicit encounter slot index in AiRegs[2] (1-based).
         for (int i = 0; i < rosterCount; i++)
         {
             byte eSlot = orderedRoster[i];
-            if (eSlot < rules.EnemySlotNames.Length || slotNames[eSlot] != null)
+            if (slotNames[eSlot] != null)
                 continue;
             int encodedSlot = state.Enemies[eSlot].AiRegs[2];
             if (encodedSlot > 0 && encodedSlot <= encounterSlots.Length)
@@ -1054,7 +1057,7 @@ internal static class HotContinuationStamp
             }
         }
 
-        // Pass 3: deterministic STS2 0.113.1 fallback in ascending enemySlot (spawn) order.
+        // Pass 3: deterministic STS2 0.114.0 fallback in ascending spawn (CombatId) order.
         Span<byte> unresolved = stackalloc byte[HotLimits.MaxEnemies];
         int unresolvedCount = 0;
         for (int i = 0; i < rosterCount; i++)
@@ -1063,12 +1066,13 @@ internal static class HotContinuationStamp
             if (slotNames[eSlot] == null)
                 unresolved[unresolvedCount++] = eSlot;
         }
-        // Sort unresolved by ascending enemySlot (exact spawn order) before claiming free encounter slots.
+        // Sort unresolved by ascending CombatId (exact spawn order, even across reclaimed root slots).
         for (int i = 1; i < unresolvedCount; i++)
         {
             byte key = unresolved[i];
+            uint keyCombatId = state.Enemies[key].Vital.CombatId;
             int j = i - 1;
-            while (j >= 0 && unresolved[j] > key)
+            while (j >= 0 && state.Enemies[unresolved[j]].Vital.CombatId > keyCombatId)
             {
                 unresolved[j + 1] = unresolved[j];
                 j--;
