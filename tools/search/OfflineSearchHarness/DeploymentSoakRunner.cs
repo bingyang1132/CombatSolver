@@ -766,7 +766,9 @@ internal static class DeploymentSoakRunner
                         _ = RealCombatDriver.RunRealCombatAction(
                             loop, combat, liveAction, externalErrorProbe: () => actionSelector.LastError);
                     }
-                    if (actionSelector.DescribeUnconsumed() is { } leftover)
+                    // 真实战斗已经结束时，剩下的计划选牌不算失配（见 CombatDiffFuzzer 里同一处的说明）。
+                    if (RealCombatDriver.GetLiveOutcome(combat) == HotCombatOutcome.Ongoing
+                        && actionSelector.DescribeUnconsumed() is { } leftover)
                     {
                         if (traceFight)
                             Console.WriteLine($"[trace-CHOICE-LEFTOVER T{planTurn} action#{actionIdx}] {leftover}");
@@ -809,12 +811,13 @@ internal static class DeploymentSoakRunner
                     if (traceFight)
                         Console.WriteLine($"  end_turn: T{planTurn} turnStartChoices=[{string.Join("; ", endTurnChoices)}]");
                     PlanDrivenCardSelector endTurnSelector = new(endTurnChoices);
-                    using (RunManager.Instance.CardSelectorStack.PushSelector(player, endTurnSelector))
+                    using (WatcherFuzzScenarios.InstallEndTurnSelector(player, endTurnSelector, tag))
                     {
                         _ = RealCombatDriver.RunRealCombatAction(
                             loop, combat, RealCombatAction.EndTurn(), externalErrorProbe: () => endTurnSelector.LastError);
                     }
-                    if (endTurnSelector.DescribeUnconsumed() is { } endLeftover)
+                    if (RealCombatDriver.GetLiveOutcome(combat) == HotCombatOutcome.Ongoing
+                        && endTurnSelector.DescribeUnconsumed() is { } endLeftover)
                     {
                         if (traceFight)
                             Console.WriteLine($"[trace-CHOICE-LEFTOVER T{planTurn} end_turn] {endLeftover}");

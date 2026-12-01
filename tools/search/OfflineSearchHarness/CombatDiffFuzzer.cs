@@ -678,12 +678,19 @@ internal static class CombatDiffFuzzer
                         : HotPlanMaterializer.MaterializeChoicesForDeployment(
                             in hot, hotCold, rules, SolverDisplayNames.Capture(combat), chosen, rawSelections);
                     PlanDrivenCardSelector planSelector = new(planChoices);
-                    using (RunManager.Instance.CardSelectorStack.PushSelector(player, planSelector))
+                    // 这一步会走进下一回合的回合准备（结束回合，或结末这类打出就结束回合的牌）时，观者局换成会发暂停信号的装法。
+                    bool entersNextTurnSetup = chosen.Kind == HotActionKind.EndTurn || nextHot.PlayerTurnNumber != hot.PlayerTurnNumber;
+                    using (entersNextTurnSetup
+                        ? WatcherFuzzScenarios.InstallEndTurnSelector(player, planSelector, spec.Tag)
+                        : RunManager.Instance.CardSelectorStack.PushSelector(player, planSelector))
                     {
                         liveOutcome = RealCombatDriver.RunRealCombatAction(
                             loop, combat, liveAction, externalErrorProbe: () => planSelector.LastError);
                     }
-                    if (planSelector.DescribeUnconsumed() is { } leftover)
+                    // 真实战斗已经结束时，剩下的计划选牌游戏永远不会再要，不算失配（TerminalOutcome 下面照样逐项比）。
+                    // 例：群攻同时打死最后几个敌人，内核里敌人一个个结算死亡，前面几次 AfterDeath（GREMLIN_HORN 抽牌 → 洗牌 → 美琅脂预见）
+                    // 发生时其余敌人还没标成死亡，内核没判「战斗结束中」，就多出了这几次选择；游戏里 IsOverOrEnding 看的是血量，抽牌直接跳过。
+                    if (liveOutcome == HotCombatOutcome.Ongoing && planSelector.DescribeUnconsumed() is { } leftover)
                         throw new NativeChoicePlanMismatchException($"ChoicePlanLeftover: {leftover}");
                 }
                 else
