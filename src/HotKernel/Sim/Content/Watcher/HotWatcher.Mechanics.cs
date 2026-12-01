@@ -393,6 +393,16 @@ internal static partial class HotWatcher
         }
         scratch.EndChoiceGroup();
 
+        // 回合准备途中（先见之明在 BeforeHandDraw 之后、美琅脂在抽手牌时洗牌之后）第一次出选择界面：
+        // 游戏里 FromSimpleGrid 先 SignalPlayerChoiceBegun，StartTurn 的 WaitForPauseOrCompletion 就此返回，
+        // 接着跑 AfterSideTurnStart 和充能球的回合开始，然后才回来结算这次选择。上游 1.0.6 对原版的选择点这样处理，这里照做。
+        // 不在回合准备里、或者这一回合已经跑过时，这一句什么都不做。
+        HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
+        if (scratch.NeedsChoice)
+            return false;
+        if (HotCombatEngine.IsOverOrEnding(in s))
+            return true;
+
         // 选中的牌按它们在抽牌堆里的顺序（也就是预见界面上的顺序）放进弃牌堆，不按点选的先后：
         // 计划导出也按这个顺序写（见 HotPlanMaterializer 的 SortTokensByOption），游戏不管按哪种顺序返回结果都一样。
         for (int i = 0; i < topCount; i++)
@@ -817,6 +827,20 @@ internal static partial class HotWatcher
     internal static bool TryGetChoiceShape(HotCustomCardId cardId, in HotCard card, HotCardDef def, in CombatHotState probe,
         out int maxSelect, out bool optional, out bool moveToHand)
         => HotWatcherTurnControlContent.TryGetChoiceShape(cardId, in card, def, in probe, out maxSelect, out optional, out moveToHand);
+
+    /// <summary>
+    /// 低语耳环（维库）第一回合自动打牌时，选牌交给 VakuuCardSelector（取前几个选项）。上游 1.0.6 的内核照这个规则替原版选择挑。
+    /// 观者牌发起的选择（冥想、通晓万物、许愿……）和观者的预见在这种情况下怎么选，没有在差分里核对过
+    /// （离线差分的根都在第一回合出牌阶段，碰不到这段），所以碰到就抛 <see cref="HotCapacityExceededException"/>，不猜。
+    /// 只会在第一回合的回合准备里出现（回合准备选牌搜索的根），这时搜索失败，回合准备照游戏原样走。
+    /// </summary>
+    internal static void ThrowIfWatcherChoiceUnderVakuu(HotRules rules, HotExecScratch scratch, ushort sourceCardDefId)
+    {
+        bool watcherSource = sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length
+            && rules.Cards[sourceCardDefId].Domain == HotCardDomain.Watcher;
+        if (watcherSource || (scratch.ActiveChoiceGroupFlags & HotChoiceGroupFlags.WatcherScry) != 0)
+            throw new HotCapacityExceededException("低语耳环自动打牌时遇到观者的选择（预见 / 观者牌），内核还没有核对过这种情况。");
+    }
 
     /// <summary>观者「三选一 / 二选一」界面上的选项牌（许愿、形态药剂、画符）。它们不在 TokenCardPool 里，建根时要另外登记。</summary>
     internal static bool IsChoiceOptionToken(string entry)

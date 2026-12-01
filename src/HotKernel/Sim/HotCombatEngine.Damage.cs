@@ -2135,8 +2135,16 @@ internal static partial class HotCombatEngine
         byte enemySlot = (byte)(targetSlot - 3);
         if (enemySlot >= s.EnemyCount)
             return;
-        if (s.Enemies[enemySlot].DeathPhase != HotDeathPhase.None)
+        // Watcher fork（上游 1.0.6 的问题，原版也会碰到）：群攻同时把百足虫几节都打到 0 血时，先死的那一节在 AfterDeath 里
+        // （TriggerReattachAfterDeath → MarkAllReattachSegmentsPermanentlyDead）把其余几节标成 PermanentlyDead，
+        // 可它们还没轮到 Kill，Alive 还在；上游这里一见 DeathPhase 不是 None 就返回，这几节就永远不死，战斗不结束。
+        // 游戏里每一节都照常走完 Kill。所以「标了永久死亡、但还活着」的照样往下杀。
+        HotDeathPhase phaseAtKill = s.Enemies[enemySlot].DeathPhase;
+        if (phaseAtKill != HotDeathPhase.None
+            && !(phaseAtKill == HotDeathPhase.PermanentlyDead && (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0))
+        {
             return;
+        }
 
         bool deferEnemyCleanup = IsDeferredDeathCleanupActive(scratch, targetSlot);
         s.Enemies[enemySlot].Vital.CurrentHp = 0;

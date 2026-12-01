@@ -117,6 +117,9 @@ internal static partial class HotCombatEngine
             return false;
         }
 
+        // Watcher fork：维库（低语耳环）自动打牌时，观者牌或观者机制（预见）发起的选择按 VakuuCardSelector 怎么选没有核对过，宁可不算。
+        HotWatcher.ThrowIfWatcherChoiceUnderVakuu(rules, scratch, sourceCardDefId);
+
         // STS2 0.114.0 VakuuCardSelector.cs:16-27: picks options.Take(maxSelect) in row-major order
         // (or options.FirstOrDefault() for reward/generated choices).
         if (kind == HotChoiceKind.GeneratedCard)
