@@ -19,13 +19,14 @@ internal struct HotShort8
 /// Watcher fork：观者需要、但原版状态里放不下的隐藏状态（64 B，在 <see cref="CombatHotState"/> 定长区末尾）。
 /// 原版角色这一块全是 0。
 ///
-/// 对照观者 0.10.20：
+/// 对照观者 0.10.21（战斗语义和 0.10.20 相同）：
 /// - 「上一张打出的牌」：<c>WatcherSimpleAHelper.GetPreviousPlayedCardType</c> 读整场战斗的
 ///   <c>CardPlaysStarted</c>，跳过「同一张牌对象」的所有记录。这里存最近一次开始打出的牌（UID + 类型），
 ///   以及「最近一张和它不是同一对象的牌」的类型，足够回答这个问题。
 /// - 冥想手牌满时延后回手的牌（<c>WatcherStatePower._deferredRetainCards</c>）。
 /// - 天人形态每个实例的能量计数（<c>DevaPower</c> 的 InternalData 列表）。
 /// - 猛虎下山推迟到「牌离开打出区」才抽的牌数（<c>RushdownPower.PendingDraws</c>）。
+/// - 勤学精进要用的局外牌组「能升级的牌」名单（只记长度和不封顶的牌的位置）。
 ///
 /// 真言累计（光辉要读）放在观者状态 Power 自己的 Aux0 / Aux1 上，跟 mod 一样「没有这个 Power 就是 0」。
 /// 这里存的 UID 都要参与打包时的 UID 重排，见 <see cref="HotStatePacker"/> 里的观者挂钩。
@@ -35,6 +36,7 @@ internal struct HotWatcherState
 {
     public const int MaxDeferredRetain = 8;
     public const int MaxDevaInstances = 8;
+    public const int MaxDeckEndless = 8;
 
     public ushort LastPlayedUid;          // 2 B (0..2)   最近一次开始打出的牌；0 = 没有或那张牌已经不在战斗里
     public byte LastPlayedType;           // 1 B (2)      CardType + 1；0 = 整场还没打过牌
@@ -45,11 +47,13 @@ internal struct HotWatcherState
     public byte Pad0;                     // 1 B (7)
     public HotUShort8 DeferredRetainUids; // 16 B (8..24)
     public HotShort8 DevaInstances;       // 16 B (24..40)
-    public int Reserved0;                 // 4 B (40..44)
-    public int Reserved1;                 // 4 B (44..48)
-    public int Reserved2;                 // 4 B (48..52)
-    public int Reserved3;                 // 4 B (52..56)
-    public int Reserved4;                 // 4 B (56..60)
+    // 勤学精进：局外牌组里「能升级的牌」（IsUpgradable，按牌组顺序）。斩杀时 mod 用 RunState.Rng.Niche.NextItem 从中挑一张升级，
+    // 所以 Niche 推进与否、下一次挑哪张都取决于这份名单。普通牌升一次就离开名单；升级次数不封顶的牌（原版只有 DINGY_DAGGER）
+    // 升了还在名单里，记下它们在名单里的位置。只有战斗里有勤学精进时才导入，其余时候全是 0。
+    public ushort DeckUpgradableCount;    // 2 B (40..42) 名单长度
+    public byte DeckEndlessCount;         // 1 B (42)     名单里「升了还能升」的牌数
+    public byte Pad1;                     // 1 B (43)
+    public HotUShort8 DeckEndlessPositions; // 16 B (44..60) 这些牌在名单里的位置（升序）
     public int Reserved5;                 // 4 B (60..64)
 
     public static bool ReferencesUid(in HotWatcherState w, ushort uid)
@@ -83,7 +87,10 @@ internal struct HotWatcherState
     public static void ZeroPadding(ref HotWatcherState w)
     {
         w.Pad0 = 0;
-        w.Reserved0 = w.Reserved1 = w.Reserved2 = w.Reserved3 = w.Reserved4 = w.Reserved5 = 0;
+        w.Pad1 = 0;
+        w.Reserved5 = 0;
+        for (int i = Math.Min((int)w.DeckEndlessCount, MaxDeckEndless); i < MaxDeckEndless; i++)
+            w.DeckEndlessPositions[i] = 0;
         for (int i = Math.Min((int)w.DeferredRetainCount, MaxDeferredRetain); i < MaxDeferredRetain; i++)
             w.DeferredRetainUids[i] = 0;
         for (int i = Math.Min((int)w.DevaInstanceCount, MaxDevaInstances); i < MaxDevaInstances; i++)

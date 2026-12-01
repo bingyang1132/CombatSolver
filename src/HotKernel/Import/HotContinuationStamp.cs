@@ -301,6 +301,7 @@ internal static class HotContinuationStamp
 
         // Watcher fork：观者局才有的一节（真言累计、上一张牌、冥想延后、猛虎下山推迟、天人形态实例）。
         HotWatcherImport.AppendStamp(text, in state, rules);
+        HotWatcherImport.AppendDeckStampForOtherCharacters(text, in state, rules);
 
         return text.ToString();
     }

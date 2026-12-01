@@ -26,7 +26,7 @@ internal static class WatcherFuzzScenarios
     {
         CharacterModel watcher = ModelDb.AllCharacters.FirstOrDefault(c => c.Id.Entry == WatcherAdmission.WatcherCharacterEntry)
             ?? throw new InvalidOperationException(
-                $"找不到观者角色。先设环境变量 {ExtraModLoader.EnvVar} 指向观者 0.10.20 的 Watcher.dll（备份在 E:/Modding/SlayTheSpire2/reference/workshop-backup-20261127/Watcher-0.10.20/Watcher.dll）。");
+                $"找不到观者角色。先设环境变量 {ExtraModLoader.EnvVar} 指向观者 0.10.21 的 Watcher.dll（备份在 E:/Modding/SlayTheSpire2/reference/workshop-backup-20261201/Watcher-0.10.21/Watcher.dll）。");
 
         CardModel[] watcherCards = Sorted(watcher.CardPool.AllCards
             .Concat(ModelDb.CardPool<TokenCardPool>().AllCards)
@@ -134,6 +134,9 @@ internal static class WatcherFuzzScenarios
                 potions.RemoveRange(4, potions.Count - 4);
 
             EncounterModel enc = encQueue[i % encQueue.Count];
+            // 勤学精进和会偷牌的敌人同场时建根会被拒绝（见 WatcherAdmission.ValidateLessonLearnedVsCardThief），这一场就不放勤学精进。
+            if (enc.AllPossibleMonsters.Any(static m => m is MegaCrit.Sts2.Core.Models.Monsters.ThievingHopper))
+                cards.RemoveAll(static c => c.CardId == HotWatcherImport.LessonLearnedEntry);
             result.Add(new FuzzScenarioSpec
             {
                 ScenarioIndex = i,
@@ -163,6 +166,22 @@ internal static class WatcherFuzzScenarios
         }
         return result;
     }
+
+    /// <summary>
+    /// 观者局「结束回合」那一步怎么装选牌器。结束回合会一路走到下一回合的回合准备（先见之明、美琅脂的预见就在这里）。
+    /// 游戏里部署时，回合准备的选择走原生界面（选牌器栈是空的），<c>CardSelectCmd</c> 先 <c>SignalPlayerChoiceBegun</c>，
+    /// <c>StartTurn</c> 的 <c>WaitForPauseOrCompletion</c> 就此返回，先跑 <c>AfterSideTurnStart</c> 和充能球，再回来结算这次选择；
+    /// 上游 1.0.6 的内核按这个顺序算（<c>FlushDeferredPlayerSideTurnStartIfInSetup</c>）。
+    /// 压栈的选牌器会跳过 <c>SignalPlayerChoiceBegun</c>，离线宿主原来看不到这个交错
+    /// （上游原版高风险 seed 555 那个 diff 是 ENTROPY 回合开始选牌 + 充能球能量，看起来也是这一类，没核实）。
+    /// 观者局的结束回合改用 <c>UseLocalSelector</c>：选牌器栈为空，走「本地玩家自动选」那条分支，会发出暂停信号，和部署时一样。
+    /// 出牌、用药水那几步不改：出牌时的暂停会让动作队列先跑别的动作，上游内核没有建模这一层（见 progress 第 5 节），
+    /// 这里先保持上游的跑法。原版局全部不动，好和上游的数字比。
+    /// </summary>
+    internal static IDisposable InstallEndTurnSelector(MegaCrit.Sts2.Core.Entities.Players.Player player, MegaCrit.Sts2.Core.TestSupport.ICardSelector selector, string scenarioTag)
+        => scenarioTag.StartsWith("watcher", StringComparison.Ordinal)
+            ? RunManager.Instance.CardSelectorStack.UseLocalSelector(selector)
+            : RunManager.Instance.CardSelectorStack.PushSelector(player, selector);
 
     private static bool IsWatcherModel(AbstractModel m)
         => string.Equals(m.GetType().Assembly.GetName().Name, WatcherAdmission.WatcherAssemblyName, StringComparison.Ordinal);

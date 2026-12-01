@@ -10,8 +10,9 @@ namespace CombatSolver.HotKernel;
 /// 点穴（印记 + 不可格挡的 Unpowered 伤害）、以手拒之（格挡反馈：AfterDamageGiven）、
 /// 摆手（拍手：AfterBlockGained 给全体虚弱）、审判（斩杀）也在本组。
 ///
-/// 还没做（在本组）：勤学精进。击杀后用 RunState.Rng.Niche 从牌组里可升级的牌中随机挑一张永久升级，
-/// Niche 推进几次取决于牌组里还有没有可升级的牌；内核没有牌组，要先由主线导入「牌组里可升级的牌数」并在状态里跟踪。
+/// 勤学精进：斩杀后用 RunState.Rng.Niche 从局外牌组里能升级的牌中随机挑一张永久升级。
+/// 战斗里的那份不变，所以内核只跟踪「牌组里能升级的牌」这份名单（<see cref="HotWatcherState.DeckUpgradableCount"/>），
+/// Niche 推进与否、下一次的名单长度都按它算。
 /// </summary>
 internal static class HotWatcherAttackContent
 {
@@ -23,6 +24,7 @@ internal static class HotWatcherAttackContent
         "WATCHER_FASTING2", "ENERGY_DOWN_POWER",
         "WATCHER_PRESSURE_POINTS", "MARK_POWER", "WATCHER_TALK_TO_THE_HAND", "BLOCK_RETURN_POWER",
         "WATCHER_WAVE_OF_THE_HAND", "WAVE_OF_THE_HAND_POWER", "WATCHER_JUDGMENT",
+        "WATCHER_LESSON_LEARNED",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -46,6 +48,7 @@ internal static class HotWatcherAttackContent
         cat.Card(HotCustomCardId.WatcherTalkToTheHand);
         cat.Card(HotCustomCardId.WatcherWaveOfTheHand);
         cat.Card(HotCustomCardId.WatcherJudgment);
+        cat.Card(HotCustomCardId.WatcherLessonLearned);
 
         // EnergyDownPower.AfterEnergyReset：失去 Amount 点能量（HotWatcher.IsAfterEnergyResetPower）。
         cat.Power(HotPowerId.WatcherEnergyDownPower, PowerType.Debuff, PowerStackType.Counter, HotHookMask.None);
@@ -248,6 +251,21 @@ internal static class HotWatcherAttackContent
                 HotWatcherCards.ApplySelf(ref s, ref cold, rules, scratch, HotPowerId.WatcherWaveOfTheHandPower, play.Var("MagicNumber"));
                 return true;
 
+            case HotCustomCardId.WatcherLessonLearned:
+            {
+                // WatcherLessonLearned.OnPlay：打之前按目标的 Power 判 shouldTriggerFatal（和原版 FEED 同一个写法），
+                // 一下伤害；斩杀了就从牌组里挑一张升级。判「斩杀」照内核的 FEED：打完目标不再存活。
+                bool wasAlive = HotCombatEngine.IsValidEnemyTarget(in s, play.TargetEnemySlot);
+                bool shouldTriggerFatal = wasAlive && HotCombatEngine.ShouldEnemyDeathTriggerFatal(in s, rules, play.TargetEnemySlot);
+                HotWatcherCards.Attack(ref s, ref cold, rules, scratch, in play, play.Damage);
+                if (shouldTriggerFatal && !scratch.NeedsChoice
+                    && (s.Enemies[play.TargetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+                {
+                    UpgradeRandomDeckCard(ref s);
+                }
+                return true;
+            }
+
             case HotCustomCardId.WatcherJudgment:
                 // 打之前判断：目标当前生命 ≤ MagicNumber 就 CreatureCmd.Kill(target)（不带来源牌，force = false）。
                 if (HotCombatEngine.IsValidEnemyTarget(in s, play.TargetEnemySlot)
@@ -259,6 +277,31 @@ internal static class HotWatcherAttackContent
 
             default:
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// 勤学精进斩杀后：名单不空就 <c>Rng.Niche.NextItem(list)</c>（= <c>NextInt(0, n)</c>）挑一张。
+    /// 普通牌升完就满了，离开名单，后面的位置往前挪一位；不封顶的牌（DINGY_DAGGER）升了还在，名单不变。
+    /// </summary>
+    private static void UpgradeRandomDeckCard(ref CombatHotState s)
+    {
+        ref HotWatcherState w = ref s.Watcher;
+        int n = w.DeckUpgradableCount;
+        if (n <= 0)
+            return;
+        int pick = HotRng.NextInt(ref s.Rng[(int)HotRngStream.Niche], 0, n);
+        int endless = Math.Min((int)w.DeckEndlessCount, HotWatcherState.MaxDeckEndless);
+        for (int i = 0; i < endless; i++)
+        {
+            if (w.DeckEndlessPositions[i] == pick)
+                return;
+        }
+        w.DeckUpgradableCount = (ushort)(n - 1);
+        for (int i = 0; i < endless; i++)
+        {
+            if (w.DeckEndlessPositions[i] > pick)
+                w.DeckEndlessPositions[i]--;
         }
     }
 

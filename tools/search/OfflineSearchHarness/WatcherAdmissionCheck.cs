@@ -84,17 +84,25 @@ internal static class WatcherAdmissionCheck
             Setup([new CardInjectionSpec("DISCOVERY", 0), new CardInjectionSpec("ALCHEMIZE", 0)], "BIG_HAT", ["ATTACK_POTION", "ENTROPIC_BREW"]),
             expectBlockers: poolIncomplete ? 5 : potionsIncomplete ? 2 : 0);
 
-        // 4. 能建根的观者局也绝不能进 Rust 内核（那边没有观者语义）。
+        // 4. 勤学精进和会偷牌的敌人同场：要拒绝（偷牌会改局外牌组，勤学精进要升级的名单对不上），换个敌人就能建根。
+        failures += Expect("lesson-vs-thief", loop,
+            Setup([new CardInjectionSpec(HotWatcherImport.LessonLearnedEntry, 0)], null, [], encounter: "THIEVING_HOPPER_WEAK"),
+            expectBlockers: 1);
+        failures += Expect("lesson-no-thief", loop,
+            Setup([new CardInjectionSpec(HotWatcherImport.LessonLearnedEntry, 0)], null, []),
+            expectBlockers: 0);
+
+        // 5. 能建根的观者局也绝不能进 Rust 内核（那边没有观者语义）。
         failures += ExpectRustIneligible("rust-kernel", loop, Setup([], null, []));
 
         Console.WriteLine(failures == 0 ? "[check-watcher-admission] PASS" : $"[check-watcher-admission] FAIL x{failures}");
         return failures == 0 ? 0 : 1;
     }
 
-    private static CombatSetupSpec Setup(List<CardInjectionSpec> cards, string? relic, string[] potions) => new()
+    private static CombatSetupSpec Setup(List<CardInjectionSpec> cards, string? relic, string[] potions, string encounter = "SHRINKER_BEETLE_WEAK") => new()
     {
         CharacterId = WatcherAdmission.WatcherCharacterEntry,
-        EncounterId = "SHRINKER_BEETLE_WEAK",
+        EncounterId = encounter,
         Seed = "WATCHADMIT",
         GameMode = GameMode.Standard,
         Ascension = 0,

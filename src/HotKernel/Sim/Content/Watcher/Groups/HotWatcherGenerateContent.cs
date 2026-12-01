@@ -12,7 +12,7 @@ namespace CombatSolver.HotKernel;
 ///
 /// 已放行：评估、改造现实、欺瞒现实、立地升天、战歌、收集、研习、操控现实、阿尔法、贝塔、欧米伽、聚能成刃、灭除之刃，
 /// 以及 Power 战斗圣歌、收集、研习、掌控现实、欧米伽。
-/// 写好了但没放行（见各自注释）：他山之石、许愿（含三张选项牌和甲胄）。
+/// 他山之石、许愿（含三张选项牌和甲胄）也已放行。
 /// 没做：机械降神（要牌级 AfterCardDrawn 挂钩）。
 /// 文件形状见 <see cref="HotWatcherCoreContent"/>。
 /// </summary>
@@ -28,6 +28,7 @@ internal static class HotWatcherGenerateContent
         "WATCHER_ALPHA", "WATCHER_BETA", "WATCHER_OMEGA", "OMEGA_POWER",
         "WATCHER_CONJURE_BLADE", "WATCHER_EXPUNGER",
         "WATCHER_FOREIGN_INFLUENCE",
+        "WATCHER_WISH_P", "WATCHER_WISH_ALMIGHTY", "WATCHER_WISH_LIVE_FOREVER", "WATCHER_WISH_FAME_AND_FORTUNE", "WISH_PLATED_ARMOR_POWER",
     ];
 
     internal static void Register(HotWatcherCatalog cat)
@@ -390,9 +391,8 @@ internal static class HotWatcherGenerateContent
     /// 三选一，不能跳过。全能全知 = 力量 3/4；长生不老 = 甲胄 6/8；名利双收 = <c>PlayerCmd.GainGold</c> 25/30。
     /// 「知命」加成钩子在 0.10.20 恒为 false，所以 boosted 就是「这张许愿升级了」。
     ///
-    /// 不放行：观者 0.10.20 的许愿在游戏 0.114 上一打出就抛 MissingMethodException（见 WatcherAdmission.BrokenOnThisGameVersion）。
-    /// 内核这边的代码留着（选项牌预注册的问题已经修了：以前按 playerDomain 判观者局，观者局的 playerDomain 是 None），
-    /// 以后观者换了能在 0.114 上跑的版本，核对一遍再放开。
+    /// 观者 0.10.20 在游戏 0.114 上一打出就抛 MissingMethodException（无参的 UpgradeInternal），0.10.21 改成 UpgradeInternal(false)，
+    /// 能正常执行了，语义和 0.10.20 源码一样。选项牌要预登记（按角色判观者局，见 HotRootBuilder.PreRegisterPoolsAndTokens）。
     /// </summary>
     private static void PlayWish(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, in HotWatcherPlay play)
     {

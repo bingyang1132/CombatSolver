@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 
@@ -32,6 +33,8 @@ internal static class HotWatcherImport
     internal static void CaptureState(CombatState state, Player player, ref CombatHotState hot, Dictionary<CardModel, ushort> cardToUid)
     {
         hot.Watcher = default;
+        // 勤学精进只看局外牌组，和是不是观者角色无关（别的角色拿到观者牌也一样），所以放在角色判断前面。
+        CaptureDeckUpgradables(player, ref hot.Watcher);
         if (!string.Equals(player.Character.Id.Entry, WatcherAdmission.WatcherCharacterEntry, StringComparison.Ordinal))
             return;
 
@@ -111,6 +114,57 @@ internal static class HotWatcherImport
         }
     }
 
+    internal const string LessonLearnedEntry = "WATCHER_LESSON_LEARNED";
+
+    /// <summary>
+    /// 勤学精进（<c>WatcherLessonLearned.OnPlay</c>）斩杀后：
+    /// <c>PileType.Deck.GetPile(owner).Cards.Where(c => c.IsUpgradable).ToList()</c>，有牌就 <c>RunState.Rng.Niche.NextItem(list)</c>
+    /// 挑一张升级。这里把这份名单按牌组顺序读出来：长度，以及「升了还能升」（MaxUpgradeLevel 不封顶）的牌在名单里的位置。
+    /// 战斗里没有勤学精进时不读（全是 0），原版局的状态一个字节都不变。
+    /// </summary>
+    private static void CaptureDeckUpgradables(Player player, ref HotWatcherState w)
+    {
+        if (player.PlayerCombatState == null)
+            return;
+        bool hasLessonLearned = false;
+        foreach (CardPile pile in player.PlayerCombatState.AllPiles)
+        {
+            foreach (CardModel c in pile.Cards)
+            {
+                if (string.Equals(c.Id.Entry, LessonLearnedEntry, StringComparison.Ordinal))
+                {
+                    hasLessonLearned = true;
+                    break;
+                }
+            }
+            if (hasLessonLearned)
+                break;
+        }
+        if (!hasLessonLearned)
+            return;
+
+        int count = 0;
+        foreach (CardModel c in player.Deck.Cards)
+        {
+            if (!c.IsUpgradable)
+                continue;
+            int remaining = c.MaxUpgradeLevel - c.CurrentUpgradeLevel;
+            if (remaining > 1)
+            {
+                // 原版只有 DINGY_DAGGER 是 999999999（等于不封顶）。升级次数有限又大于 1 的牌，升几次后才离开名单，这里没记次数，不猜。
+                if (remaining < 1_000_000)
+                    throw new HotCapacityExceededException($"勤学精进：牌组里的 {c.Id.Entry} 还能升 {remaining} 次，内核只支持升一次就满或不封顶的牌。");
+                if (w.DeckEndlessCount >= HotWatcherState.MaxDeckEndless)
+                    throw new HotCapacityExceededException($"勤学精进：牌组里升级不封顶的牌超过 {HotWatcherState.MaxDeckEndless} 张。");
+                w.DeckEndlessPositions[w.DeckEndlessCount++] = (ushort)count;
+            }
+            count++;
+        }
+        if (count > ushort.MaxValue)
+            throw new HotCapacityExceededException("勤学精进：牌组里能升级的牌太多。");
+        w.DeckUpgradableCount = (ushort)count;
+    }
+
     /// <summary>
     /// 续用戳记里的观者一节（只有观者局才写，原版角色的戳记一个字都不变）。
     /// 牌按「全部牌堆里的下标」写，不写 UID（两边 UID 不一样）。
@@ -132,6 +186,26 @@ internal static class HotWatcherImport
         text.Append("/deva:");
         for (int i = 0; i < w.DevaInstanceCount; i++)
             text.Append(w.DevaInstances[i]).Append(',');
+        AppendDeckStamp(text, in w);
+    }
+
+    /// <summary>勤学精进的牌组名单。非观者角色的局只有导入过名单（战斗里有勤学精进）才写。</summary>
+    internal static void AppendDeckStampForOtherCharacters(StringBuilder text, in CombatHotState s, HotRules rules)
+    {
+        if (string.Equals(rules.CharacterEntry, WatcherAdmission.WatcherCharacterEntry, StringComparison.Ordinal))
+            return;
+        ref readonly HotWatcherState w = ref s.Watcher;
+        if (w.DeckUpgradableCount == 0 && w.DeckEndlessCount == 0)
+            return;
+        text.Append(";watcher=");
+        AppendDeckStamp(text, in w);
+    }
+
+    private static void AppendDeckStamp(StringBuilder text, in HotWatcherState w)
+    {
+        text.Append("/deckUpgradable:").Append(w.DeckUpgradableCount).Append('@');
+        for (int i = 0; i < w.DeckEndlessCount; i++)
+            text.Append(w.DeckEndlessPositions[i]).Append(',');
     }
 
     private static int IndexOfUid(in CombatHotState s, ushort uid)

@@ -6,6 +6,8 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
 
+using MegaCrit.Sts2.Core.Entities.Creatures;
+
 namespace CombatSolver.HotKernel;
 
 /// <summary>
@@ -25,9 +27,12 @@ internal static class WatcherAdmission
     public const string WatcherAssemblyName = "Watcher";
     public const string WatcherCharacterEntry = "WATCHER";
 
-    /// <summary>观者 0.10.20（创意工坊 3747526116，2026-11-20 那一版；工坊已退订，备份在 E:/Modding/SlayTheSpire2/reference/workshop-backup-20261127/Watcher-0.10.20/）。</summary>
+    /// <summary>
+    /// 观者 0.10.21（创意工坊 3747526116，备份在 E:/Modding/SlayTheSpire2/reference/workshop-backup-20261201/Watcher-0.10.21/）。
+    /// 和 0.10.20 只差许愿、勤学精进里的 4 条 UpgradeInternal 调用（见 .local/watcher-diff-0.10.20-to-0.10.21.md），旧版不再认。
+    /// </summary>
     public const string VerifiedWatcherDllSha256 =
-        "0d7a99072c1c70d518d27e4ec7b74fa12f30a532229d728f227eb18758855029";
+        "2ce0c15a82f154e7d42b3c6baaaff7ea3a5c8fdb7efb90002bef32e2bf64b005";
 
     private static readonly object Gate = new();
     private static Assembly? _checkedAssembly;
@@ -126,12 +131,10 @@ internal static class WatcherAdmission
             return $"观者 mod 的版本没有核对过（需要 {VerifiedWatcherVersion}，SHA256 {VerifiedWatcherDllSha256[..12]}…），"
                 + $"{type.Name} 暂不支持";
         }
-        if (BrokenOnThisGameVersion.Contains(model.Id.Entry))
-            return $"观者内容 {model.Id.Entry}（{type.Name}）在当前游戏版本上打出会抛 MissingMethodException（CardModel.UpgradeInternal()），不支持";
         return $"观者内容 {model.Id.Entry}（{type.Name}）还没有实现";
     }
 
-    public const string VerifiedWatcherVersion = "0.10.20";
+    public const string VerifiedWatcherVersion = "0.10.21";
 
     // =====================================================================
     // 给玩家看的拒绝原因：一次收集全部挡路的内容，用游戏里的名字列出来
@@ -200,21 +203,9 @@ internal static class WatcherAdmission
         c.LogSubjects.Add(logSubject);
         if (c.Lines.Count < MaxListedBlockers)
         {
-            c.Lines.Add(BrokenOnThisGameVersion.Contains(model.Id.Entry)
-                ? SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」在当前游戏版本上一打出就会出错，求解器不支持")
-                : SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」还不支持"));
+            c.Lines.Add(SolverText.Format($"{DescribeKind(model, scope)}「{DisplayName(model)}」还不支持"));
         }
     }
-
-    /// <summary>
-    /// 在当前游戏版本（0.114）上一打出就抛异常的观者内容。观者 0.10.20 是对着旧版游戏编的，
-    /// 这几张牌的 OnPlay 里调了 <c>CardModel.UpgradeInternal()</c>（无参），0.114 里它变成了 <c>UpgradeInternal(bool silent = false)</c>，
-    /// 运行时 JIT 这个方法就报 MissingMethodException，整个 OnPlay 一步都不执行，异常一路抛出动作队列。
-    /// 结果没法预测，所以不实现，保持拒绝。证据：离线宿主打出许愿时真实那一侧报的就是这个异常；
-    /// 把 Watcher.dll 的全部 MemberRef 对着 0.114 的 sts2.dll 解析一遍，解析不了的只有这一个方法，调用它的只有这两张牌。
-    /// </summary>
-    internal static readonly FrozenSet<string> BrokenOnThisGameVersion =
-        new[] { "WATCHER_WISH_P", "WATCHER_LESSON_LEARNED" }.ToFrozenSet(StringComparer.Ordinal);
 
     private static void RejectPotionGeneratorModel(AbstractModel model, string scope, string missing)
     {
@@ -312,6 +303,7 @@ internal static class WatcherAdmission
     /// </summary>
     public static void ValidateWatcherCombat(CombatState state)
     {
+        ValidateLessonLearnedVsCardThief(state);
         foreach (Player player in state.Players)
         {
             if (!string.Equals(player.Character.Id.Entry, WatcherCharacterEntry, StringComparison.Ordinal))
@@ -346,6 +338,52 @@ internal static class WatcherAdmission
             }
             foreach (PowerModel power in player.Creature.Powers)
                 Check(power, "power");
+        }
+    }
+
+    /// <summary>
+    /// 勤学精进斩杀后从局外牌组里随机升级一张，内核按导入时的牌组名单跟踪（见 <see cref="HotWatcherState.DeckUpgradableCount"/>）。
+    /// 偷牌的敌人（原版只有 THIEVING_HOPPER，SwipePower.Steal）会把被偷那张牌的牌组版本移出牌组，死的时候再加回牌组末尾，
+    /// 内核不知道被偷的那张在名单里的哪个位置，名单就对不上了。所以战斗里有勤学精进、而偷牌的敌人还活着时，整场拒绝；
+    /// 偷牌的敌人死了或逃了，牌组就不会再变，导入的名单是准的。
+    /// </summary>
+    private static void ValidateLessonLearnedVsCardThief(CombatState state)
+    {
+        bool thiefAlive = false;
+        foreach (Creature enemy in state.Enemies)
+        {
+            if (enemy.IsDead)
+                continue;
+            if (enemy.Monster is MegaCrit.Sts2.Core.Models.Monsters.ThievingHopper
+                || enemy.Powers.Any(static p => p is MegaCrit.Sts2.Core.Models.Powers.SwipePower))
+            {
+                thiefAlive = true;
+                break;
+            }
+        }
+        if (!thiefAlive)
+            return;
+        foreach (Player player in state.Players)
+        {
+            if (player.PlayerCombatState is not { } pcs)
+                continue;
+            CardModel? lesson = pcs.AllCards.FirstOrDefault(static c => string.Equals(c.Id.Entry, HotWatcherImport.LessonLearnedEntry, StringComparison.Ordinal));
+            if (lesson == null)
+                continue;
+            string logSubject = $"{lesson.Id.Entry} 和会偷牌的敌人同场（偷牌会改局外牌组，勤学精进要升级的名单就对不上了），暂不支持";
+            BlockerCollector? c = t_collector;
+            if (c == null)
+                throw new IncompatibleGameplayModException(WatcherAssemblyName, WatcherAssemblyName, logSubject, "card");
+            if (!c.Seen.Add(lesson.Id.Entry))
+                return;
+            c.Total++;
+            c.LogSubjects.Add(logSubject);
+            if (c.Lines.Count < MaxListedBlockers)
+            {
+                c.Lines.Add(SolverText.Format(
+                    $"{DescribeKind(lesson, "card")}「{DisplayName(lesson)}」在会偷牌的敌人还活着时不支持"));
+            }
+            return;
         }
     }
 

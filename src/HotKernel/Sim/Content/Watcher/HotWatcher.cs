@@ -91,9 +91,10 @@ internal sealed class HotWatcherCatalog
 }
 
 /// <summary>
-/// 观者（Boninall 的第三方角色 mod，钉在 0.10.20）在纯值内核里的实现。Watcher fork 专用。
+/// 观者（Boninall 的第三方角色 mod，钉在 0.10.21）在纯值内核里的实现。Watcher fork 专用。
 ///
-/// 语义以观者 0.10.20 反编译为准，逐条对照见 <c>.local/watcher-inventory-0.10.20.md</c>。
+/// 语义以观者 0.10.20 反编译为准（0.10.21 只改了许愿、勤学精进里的 4 条 UpgradeInternal 调用，见 <c>.local/watcher-diff-0.10.20-to-0.10.21.md</c>），
+/// 逐条对照见 <c>.local/watcher-inventory-0.10.20.md</c>。
 ///
 /// 文件分工（并行开发时每个人只改自己那一组的文件）：
 /// - 本文件：目录登记与分派，把调用转给各内容组。<b>加内容不需要改这里。</b>
