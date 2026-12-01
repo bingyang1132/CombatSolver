@@ -84,6 +84,9 @@ internal static class WatcherAdmissionCheck
             Setup([new CardInjectionSpec("DISCOVERY", 0), new CardInjectionSpec("ALCHEMIZE", 0)], "BIG_HAT", ["ATTACK_POTION", "ENTROPIC_BREW"]),
             expectBlockers: poolIncomplete ? 5 : potionsIncomplete ? 2 : 0);
 
+        // 4. 能建根的观者局也绝不能进 Rust 内核（那边没有观者语义）。
+        failures += ExpectRustIneligible("rust-kernel", loop, Setup([], null, []));
+
         Console.WriteLine(failures == 0 ? "[check-watcher-admission] PASS" : $"[check-watcher-admission] FAIL x{failures}");
         return failures == 0 ? 0 : 1;
     }
@@ -105,6 +108,33 @@ internal static class WatcherAdmissionCheck
         PotionSlotCount = 3,
         Potions = potions,
     };
+
+    /// <summary>
+    /// 观者局要被 <see cref="InCombatRustKernelEligibility"/> 判成不合格，而且原因是「非原版角色」这一条，
+    /// 不能是「不在出牌阶段」之类碰巧拦住的前置条件；只看角色那一步也要判出来。
+    /// </summary>
+    private static int ExpectRustIneligible(string name, MainLoopContext loop, CombatSetupSpec setup)
+    {
+        try
+        {
+            CombatState combat = RealCombatDriver.StartCombat(loop, setup);
+            bool characterHit = InCombatRustKernelEligibility.TryFindNonVanillaCharacter(combat, out string characterReason);
+            // 离线宿主读不了游戏版本，跳过版本那一条，其余检查和游戏里一样。
+            RustKernelEligibilityResult host = InCombatRustKernelEligibility.AssessCombatEligibility(combat);
+            Console.WriteLine($"[{name}] character_check={characterHit} ({characterReason}) host_eligible={host.IsEligible} code={host.FailureCode ?? "-"} detail={host.Detail ?? "-"}");
+            if (!characterHit || host.IsEligible || host.FailureCode != "non_vanilla_character")
+            {
+                Console.WriteLine($"[{name}] FAIL：观者局应该以 non_vanilla_character 被挡在 Rust 内核外面");
+                return 1;
+            }
+            Console.WriteLine($"[{name}] OK：观者局不进 Rust 内核");
+            return 0;
+        }
+        finally
+        {
+            RealCombatDriver.CleanupActiveRun();
+        }
+    }
 
     private static int Expect(string name, MainLoopContext loop, CombatSetupSpec setup, int expectBlockers)
     {

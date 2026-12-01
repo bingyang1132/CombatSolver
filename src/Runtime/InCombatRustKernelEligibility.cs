@@ -78,6 +78,24 @@ internal static class InCombatRustKernelEligibility
                 $"Live game version '{liveGameVersion}' does not match Rust combat kernel '{RustKernelAbi.SupportedGameVersion}'.");
         }
 
+        return AssessCombatEligibility(state);
+    }
+
+    /// <summary>
+    /// Watcher fork：游戏版本以外的全部检查（原来就在 <see cref="AssessHostEligibility"/> 里，只是拆出来）。
+    /// 离线宿主读不了游戏版本（要调 Godot 原生），核对观者局时直接调这一段。
+    /// </summary>
+    internal static RustKernelEligibilityResult AssessCombatEligibility(CombatState state)
+    {
+        // Watcher fork：非原版角色（观者）一律不进 Rust 内核，Rust 内核里没有观者的语义。
+        // 后面的「战斗中有第三方订阅者」「牌组 / 角色卡池有非原版内容」也会拦住观者局，
+        // 但 VanillaRootGate 在本 fork 里会放行观者内容，所以这里先按角色判一次，不依赖后面几层。
+        // 放在战斗前置条件之前，离线宿主里不在出牌阶段也能核对（--check-watcher-admission）。
+        if (TryFindNonVanillaCharacter(state, out string characterReason))
+        {
+            return RustKernelEligibilityResult.Ineligible("non_vanilla_character", characterReason);
+        }
+
         if (!CombatManager.Instance.IsInProgress
             || state.CurrentSide != CombatSide.Player
             || !RunManager.Instance.IsSingleplayerOrFakeMultiplayer
@@ -277,6 +295,22 @@ internal static class InCombatRustKernelEligibility
                 return false;
         }
         return true;
+    }
+
+    /// <summary>Watcher fork：战斗里任何一名玩家的角色不是原版的，就算不合格。</summary>
+    internal static bool TryFindNonVanillaCharacter(CombatState state, out string reason)
+    {
+        foreach (Player p in state.Players)
+        {
+            Type characterType = p.Character.GetType();
+            if (characterType.Assembly != VanillaGameAssembly)
+            {
+                reason = $"Non-vanilla character {characterType.FullName}.";
+                return true;
+            }
+        }
+        reason = string.Empty;
+        return false;
     }
 
     private static bool TryFindNonVanillaDeckOrActs(RunState run, Player player, out string reason)
