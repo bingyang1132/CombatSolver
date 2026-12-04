@@ -1,5 +1,13 @@
 # CombatSolver 测试入口
 
+## 1.0.8 实时预览与状态栏升级、搜索深度与混沌药水规划及多项修复
+
+Release 主工程与 `OfflineSearchHarness` 编译（0 错 0 警）、发布连接元数据与安全不变量校验（`Assert-ReleaseConnectionMetadata`）、`verify-refactor-boundaries.ps1`（`REFACTOR_BOUNDARIES_OK`）、`verify-documentation.py`（`DOCUMENTATION_OK`）、`run-independent-checks.py`（10/10 PASS）与 `OfflineSearchHarness --check-hot-layout`（11/11 PASS）全部通过；发布说明见[1.0.8 更新日志](releases/1.0.8-RELEASE_NOTES.md)。
+
+## 1.0.7 Wave 3B/4A/4D/5 搜索内核升级、金色更优世界线横幅与热键隔离
+
+Vast.ai 219 场全量黄金集（`Medium / 15s / DOP=4`）总胜场 `207/219 (94.5%)`（0 硬错 / 0 非计划重算 / 0 选牌错配 / 0 胜转败；`0.x` 同起点 98 场 `97/98`、`89.8%` 优或平；Holdout 同起点 31 场 `31/31`、`93.5%` 优或平；`1.x` `38/49`）、`--verify-strategy-policies`（31/31）、`--verify-hot-parity --dop 8`（Gate A 19/19、Gate B1 246 步/6 角色、Gate B2 DOP1==DOP8 + 严格前缀单调、Gate C `0.0 B/step`, `1,610,596 trans/s`）、`--check-hot-layout`（9/9）、架构边界与 7/7 独立检查完整记录见[1.0.7 交接手册](archive/performance/handoff-mac-1.0.7.md)。
+
 ## 1.0.6 Var0 精度导入、Wither 扣血与 12 张动态计算牌差值去重
 
 `--verify-hot-import`（5/5 实机 `sts2.dll` 导入回归）、`--verify-strategy-policies`（5/5 suites、31/31 checks）、`--verify-hot-parity --dop 8`（Gate A 19/19、Gate B1 6 角色 246 步、Gate B2 DOP1==DOP8、Gate C `1,269,741 trans/s`, `0.0 B/step`）、`--check-hot-layout`（7/7）、`--audit-hot-coverage`（0 gaps, 185/185）、发布安全门禁、工具/覆盖率/文档与 6/6 独立检查全绿记录见[历史卷 39](archive/testing/volume-39.md)。

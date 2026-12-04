@@ -12,7 +12,11 @@ CHECKS = (
     "LoopDisplayChecks",
     "PreCombatRequestChecks",
     "RunStatisticsTests",
+    "RuntimeReplanAndChoiceChecks",
+    "SolverSettingsDefaultsChecks",
     "StateFingerprintChecks",
+    "UiLiveProgressChecks",
+    "WorldlineComparisonTests",
 )
 EXCLUDED = {
     "PerformanceRecordingTests": "Requires an output directory or an existing EventPipe trace and a mode.",

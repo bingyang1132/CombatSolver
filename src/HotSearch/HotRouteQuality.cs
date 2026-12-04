@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using CombatSolver.HotKernel;
+using MegaCrit.Sts2.Core.Entities.Cards;
 
 namespace CombatSolver.HotSearch;
 
@@ -15,7 +16,6 @@ internal static class HotSearchConstants
     public const int MaxHpLossWeightCenti = 100;       // 1.00 persistent HP per permanent -1 MaxHP
     public const int RunEndingPotionTieBreakCenti = 50;// 0.50 HP tie-break on Final Boss (potions expire after fight)
     public const int ReplacedPotionFloorCenti = 50;    // 0.50 HP floor after replacement credit (never waste for 0 gain)
-    public const int DeathSavePremiumPercent = 900;
     public const int MaxBeamWidth = 640;
     public const int MaximumSearchMaxDegreeOfParallelism = 16;
     public const int MinimumTurnLayerExpandedNodes = 500;
@@ -75,6 +75,8 @@ internal readonly struct HotSearchPolicy
     public readonly int InitialPlayerMaxHp;
     public readonly int InitialEnemyCount;
     public readonly int InitialLiveDeckCount;
+    public readonly int InitialUpgradedCardCount;
+    public readonly bool HasRootUpgradeSource;
     public readonly int BattleHpLostSoFar;
     public readonly int BattlePotionsUsedSoFar;
     public readonly int AcceptableBattleHpLoss;
@@ -89,6 +91,7 @@ internal readonly struct HotSearchPolicy
     public readonly ushort PaidHealPotionSlotMask;
     public readonly ushort PaidFruitJuiceSlotMask;
     public readonly ushort PaidEntropicBrewSlotMask;
+    public readonly ushort EntropicBrewSlotMask;
     public readonly byte ForcedDirectiveCount;
     public readonly byte DisabledDirectiveCount;
     public readonly byte SearchablePotionCount;
@@ -98,6 +101,8 @@ internal readonly struct HotSearchPolicy
     public readonly byte EmptyRootPotionSlots;
     public readonly int MinPaidOptionalRawHpCost;
     public readonly bool BeltFullAtRoot;
+    public readonly int[] PotionCarryHp;
+    public readonly ushort[] ForcedRootPotionDefs;
     public readonly bool HasSozu;
     public readonly bool HasWhiteBeastStatue;
     public readonly bool HasOnPotionUsedRelic;
@@ -106,7 +111,9 @@ internal readonly struct HotSearchPolicy
     public readonly bool HasPaidFruitJuice;
     public readonly bool HasPaidEntropicBrew;
     public readonly bool HasRenewablePotionShapedRock;
+    public readonly bool CanGenerateRockAtTurnSetup;
     public readonly bool HasAnyHealOrUnknownGeneration;
+    public readonly bool HasNonPotionHealOrUnknownGeneration;
     public readonly bool HasPureGrowthTargets;
     public readonly bool HasRelicTargets;
     public readonly bool HasAnyStrategyTargets;
@@ -122,6 +129,7 @@ internal readonly struct HotSearchPolicy
     public readonly bool IncludeTurnSetup;
     public readonly bool IsActEndingBoss;
     public readonly bool IsBossEncounter;
+    public readonly ushort WaterfallGiantDefId;
     public readonly bool IsEliteEncounter;
     public readonly bool IsTheftEncounter;
     public readonly bool IgnoreLongTermRewards;
@@ -165,11 +173,63 @@ internal readonly struct HotSearchPolicy
         InitialPlayerMaxHp = root.InitialPlayerMaxHp;
         InitialEnemyCount = rootState.RosterCount;
         InitialLiveDeckCount = rootState.HandCount + rootState.DrawCount + rootState.DiscardCount;
+        int initUpgraded = 0;
+        bool hasUpgradeSource = false;
+        for (int i = 0; i < rootState.HandCount; i++)
+        {
+            ref readonly HotCard c = ref rootState.Cards[i];
+            if (c.CardDefId == 0 || c.CardDefId >= rules.Cards.Length)
+                continue;
+            HotCardDef d = rules.Cards[c.CardDefId];
+            if (!hasUpgradeSource && IsRootUpgradeCard(d))
+                hasUpgradeSource = true;
+            if (c.UpgradeLevel > 0
+                && (c.Flags & HotCardFlags.IsClone) == 0
+                && d.Domain != HotCardDomain.Token
+                && d.Type is not (CardType.Status or CardType.Curse))
+            {
+                initUpgraded += c.UpgradeLevel;
+            }
+        }
+        int initPileEnd = rootState.DiscardStart + rootState.DiscardCount;
+        for (int i = rootState.DrawStart; i < initPileEnd; i++)
+        {
+            ref readonly HotCard c = ref rootState.Cards[i];
+            if (c.CardDefId == 0 || c.CardDefId >= rules.Cards.Length)
+                continue;
+            HotCardDef d = rules.Cards[c.CardDefId];
+            if (!hasUpgradeSource && IsRootUpgradeCard(d))
+                hasUpgradeSource = true;
+            if (c.UpgradeLevel > 0
+                && (c.Flags & HotCardFlags.IsClone) == 0
+                && d.Domain != HotCardDomain.Token
+                && d.Type is not (CardType.Status or CardType.Curse))
+            {
+                initUpgraded += c.UpgradeLevel;
+            }
+        }
+        if (!hasUpgradeSource)
+        {
+            int pSlots = Math.Min((int)rootState.PotionSlotCount, HotLimits.MaxPotions);
+            for (int p = 0; p < pSlots; p++)
+            {
+                ushort pDefId = rootState.Potions[p];
+                if (pDefId != 0 && pDefId < rules.Potions.Length
+                    && HotPotionPolicy.ResolvePotionId(rules.Potions[pDefId]) == HotCustomPotionId.BlessingOfTheForge)
+                {
+                    hasUpgradeSource = true;
+                    break;
+                }
+            }
+        }
+        InitialUpgradedCardCount = initUpgraded;
+        HasRootUpgradeSource = hasUpgradeSource;
         BattleHpLostSoFar = battleDamage.HpLostSoFar;
         BattlePotionsUsedSoFar = battleDamage.PotionsUsedSoFar;
         AcceptableBattleHpLoss = policy.AcceptableBattleHpLoss;
         HasRenewablePotionShapedRock = root.HasRenewablePotionShapedRock || rules.HasRenewablePotionShapedRock;
         HasAnyHealOrUnknownGeneration = rules.HasAnyHealOrUnknownGeneration;
+        HasNonPotionHealOrUnknownGeneration = rules.HasNonPotionHealOrUnknownGeneration;
         IgnoreLongTermRewards = policy.IgnoreLongTermRewards;
         EffectiveGrowthBudgets = policy.EffectiveGrowthBudgets;
 
@@ -273,6 +333,7 @@ internal readonly struct HotSearchPolicy
         IncludeTurnSetup = policy.IncludeTurnSetup;
         IsActEndingBoss = root.IsActEndingBoss;
         IsBossEncounter = rules.IsBossEncounter || root.IsActEndingBoss;
+        WaterfallGiantDefId = rules.GetMonsterDefId(HotMonsterId.WaterfallGiant);
         IsEliteEncounter = rules.IsEliteEncounter;
         IsTheftEncounter = rules.IsTheftEncounter || policy.TheftPolicy != null;
         TranspositionEntryLimit = policy.TranspositionEntryLimit;
@@ -294,6 +355,7 @@ internal readonly struct HotSearchPolicy
         ushort paidHealMask = 0;
         ushort paidFruitJuiceMask = 0;
         ushort paidEntropicMask = 0;
+        ushort entropicMask = 0;
         byte forcedCount = 0;
         byte disabledCount = 0;
         byte searchableCount = 0;
@@ -303,6 +365,11 @@ internal readonly struct HotSearchPolicy
         bool hasPaidHeal = false;
         bool hasPaidFruitJuice = false;
         bool hasPaidEntropicBrew = false;
+        PotionCarryHp = new int[rules.Potions.Length];
+        for (int i = 1; i < rules.Potions.Length; i++)
+            PotionCarryHp[i] = HotPotionPolicy.ComputePotionDefCost(
+                rules.Potions[i], HasRenewablePotionShapedRock, InitialPlayerMaxHp, PotionThresholds);
+        ForcedRootPotionDefs = [];
         int forcedCost = 0;
         byte forcedAmbergris = 0;
 
@@ -334,9 +401,14 @@ internal readonly struct HotSearchPolicy
             {
                 forcedMask |= (ushort)(1 << slot);
                 forcedCount++;
-                forcedCost += slotCost;
+                if (ForcedRootPotionDefs.Length == 0)
+                    ForcedRootPotionDefs = new ushort[slotCount];
+                ForcedRootPotionDefs[slot] = defId;
+                forcedCost += PotionCarryHp[defId];
                 if (isAmbergris)
                     forcedAmbergris++;
+                if (pId == HotCustomPotionId.EntropicBrew)
+                    entropicMask |= (ushort)(1 << slot);
             }
             else if (directive == SolverPotionDirective.Disabled)
             {
@@ -346,7 +418,7 @@ internal readonly struct HotSearchPolicy
             else
             {
                 // Optional Smart/Allow slot
-                if (slotCost == 0)
+                if (PotionValuationRegistry.HasZeroCarryValue(pId, pDef.Rarity))
                 {
                     zeroCostOptionalCount++;
                 }
@@ -381,27 +453,27 @@ internal readonly struct HotSearchPolicy
                     {
                         hasPaidEntropicBrew = true;
                         paidEntropicMask |= slotBit;
+                        entropicMask |= slotBit;
                     }
                 }
             }
         }
 
         EmptyRootPotionSlots = (byte)emptySlots;
+        CanGenerateRockAtTurnSetup = HasRenewablePotionShapedRock && !HasSozu && slotCount > 0 && emptySlots > 0
+            && rootState.PlayerTurnNumber <= 1
+            && (rootState.PlayerTurnNumber == 0 || (rootState.CombatFlags & HotCombatFlags.PendingTurnSetup) != 0);
         BeltFullAtRoot = slotCount > 0 && emptySlots == 0;
 
         int replacementHp = 0;
-        if (!HasSozu && EncounterBossHpRelief != BossHpRelief.RunEnding && BeltFullAtRoot)
+        if (!HasSozu && EncounterBossHpRelief != BossHpRelief.RunEnding && slotCount > 0)
         {
             PotionRewardOutlook outlook = root.PotionRewardOutlook;
-            if (outlook.Enabled && outlook.Forecast == PotionRewardForecast.Drop)
+            if (outlook.Enabled && !outlook.ProcureBlocked && outlook.Forecast == PotionRewardForecast.Drop)
             {
-                replacementHp = HotPotionPolicy.ResolveEntryStrategicHpCost(
-                    outlook.ForecastPotionId,
-                    hasRenewablePotionShapedRock: false,
-                    InitialPlayerMaxHp,
-                    PotionThresholds);
+                replacementHp = outlook.ForecastPotionStrategicHpCost;
             }
-            else if (HasWhiteBeastStatue
+            else if (!outlook.ProcureBlocked && HasWhiteBeastStatue
                 && (!outlook.Enabled || outlook.Forecast == PotionRewardForecast.Unknown))
             {
                 // White Beast Statue guarantees a post-combat potion drop with zero RNG peeking.
@@ -419,6 +491,7 @@ internal readonly struct HotSearchPolicy
         PaidHealPotionSlotMask = paidHealMask;
         PaidFruitJuiceSlotMask = paidFruitJuiceMask;
         PaidEntropicBrewSlotMask = paidEntropicMask;
+        EntropicBrewSlotMask = entropicMask;
         ForcedDirectiveCount = forcedCount;
         DisabledDirectiveCount = disabledCount;
         SearchablePotionCount = searchableCount;
@@ -436,7 +509,45 @@ internal readonly struct HotSearchPolicy
         EarlyStopPotionUses = policy.MinimumRequiredPotionUses(battleDamage.PotionsUsedSoFar);
     }
 
+    internal HotSearchPolicy(
+        HotRelicTargetEntry[]? relicTargets,
+        GrowthValues effectiveGrowthBudgets,
+        int[]? requiredGrowthCounts,
+        PostCombatRelicHealProfile postCombatRelicHeal,
+        int[]? potionCarryHp = null,
+        ushort forcedPotionSlotMask = 0,
+        ushort[]? forcedRootPotionDefs = null,
+        PotionHpThresholds potionThresholds = default,
+        ushort entropicBrewSlotMask = 0,
+        SolverPotionPolicy effectivePotionPolicy = SolverPotionPolicy.Smart,
+        bool hasSozu = false)
+    {
+        this = default;
+        EffectivePotionPolicy = effectivePotionPolicy;
+        ConfiguredPotionPolicy = effectivePotionPolicy;
+        PotionThresholds = potionThresholds;
+        PostCombatRelicHeal = postCombatRelicHeal;
+        EffectiveGrowthBudgets = effectiveGrowthBudgets;
+        HasPureGrowthTargets = effectiveGrowthBudgets.IsEnabled || (requiredGrowthCounts is { Length: > 0 });
+        HasBoundedGrowthTargets = requiredGrowthCounts is { Length: > 0 };
+        RequiredGrowthCounts = requiredGrowthCounts ?? [];
+        RelicTargets = relicTargets ?? [];
+        HasRelicTargets = RelicTargets.Length > 0;
+        HasAnyStrategyTargets = HasPureGrowthTargets || HasRelicTargets;
+        HasGrowthTargets = HasAnyStrategyTargets;
+        PotionCarryHp = potionCarryHp ?? [];
+        ForcedPotionSlotMask = forcedPotionSlotMask;
+        ForcedRootPotionDefs = forcedRootPotionDefs ?? [];
+        ForcedDirectiveCount = (byte)System.Numerics.BitOperations.PopCount(forcedPotionSlotMask);
+        EntropicBrewSlotMask = entropicBrewSlotMask;
+        HasSozu = hasSozu;
+    }
+
+    public int EconomicGrowthHp(int growthHp, int alchemizeCount)
+        => IgnoreLongTermRewards ? 0 : growthHp - alchemizeCount * EffectiveGrowthBudgets.Alchemize;
+
     public bool HasForcedDirectives => ForcedDirectiveCount > 0;
+    public bool HasForcedEntropicBrew => (EntropicBrewSlotMask & ForcedPotionSlotMask) != 0;
     public bool HasHardPotionConstraint => ForcedDirectiveCount > 0 || EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -482,6 +593,23 @@ internal readonly struct HotSearchPolicy
             && rewards.ForbiddenGrimoire >= required[8]
             && rewards.MadScience >= required[9]
             && rewards.ShowOff >= required[10];
+    }
+
+    private static bool IsRootUpgradeCard(HotCardDef def)
+    {
+        if (def.CardId is HotCustomCardId.Armaments or HotCustomCardId.Apotheosis)
+            return true;
+        string[] varNames = def.OrderedVarNames;
+        if (varNames != null)
+        {
+            for (int i = 0; i < varNames.Length; i++)
+            {
+                string? vn = varNames[i];
+                if (!string.IsNullOrEmpty(vn) && vn.Contains("Upgrade", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -597,6 +725,139 @@ internal readonly struct HotSearchPolicy
         RelicCounterId.MeatOnTheBone => HotRelicId.MeatOnTheBone,
         _ => HotRelicId.None,
     };
+
+    /// <summary>
+    /// Deterministic 64-bit fingerprint distinguishing full policy variants (including paid-potion availability
+    /// used by defeat-scoring in rollouts).
+    /// </summary>
+    internal ulong ComputeCacheFingerprint(bool relaxRunEndingOngoingHp = false)
+    {
+        unchecked
+        {
+            ulong h = ComputeEvalCacheFingerprint(relaxRunEndingOngoingHp);
+            h = (h ^ ((ulong)(uint)EffectivePotionPolicy
+                | ((ulong)PaidOptionalPotionCount << 8)
+                | ((ulong)PaidOptionalSlotMask << 16)
+                | ((ulong)DisabledPotionSlotMask << 32))) * 0x94D049BB133111EBUL;
+            h ^= h >> 31;
+            return h;
+        }
+    }
+
+    /// <summary>
+    /// Deterministic 64-bit fingerprint of ONLY the policy fields read by <see cref="HotEvaluator.EvaluateState"/>
+    /// and ongoing rollout pilot execution (independent of <see cref="EffectivePotionPolicy"/> and optional paid-potion
+    /// belt masks), enabling 100% bit-exact cross-sharing between no-paid and paid portfolio passes while isolating
+    /// relaxed RunEnding ongoing-HP evaluation passes.
+    /// </summary>
+    internal ulong ComputeEvalCacheFingerprint(bool relaxRunEndingOngoingHp = false)
+    {
+        unchecked
+        {
+            bool effectiveRelax = relaxRunEndingOngoingHp && StrategicBossHpRelief == BossHpRelief.RunEnding;
+            ulong h = 0x9E3779B97F4A7C15UL;
+            h = (h ^ ((ulong)(uint)StrategicBossHpRelief
+                | ((ulong)(uint)EncounterBossHpRelief << 4)
+                | ((ulong)(uint)(TheftPolicy ?? 0) << 8)
+                | ((ulong)(IgnoreLongTermRewards ? 1 : 0) << 16)
+                | ((ulong)(HasPureGrowthTargets ? 1 : 0) << 17)
+                | ((ulong)(HasRelicTargets ? 1 : 0) << 18)
+                | ((ulong)(HasRootUpgradeSource ? 1 : 0) << 19)
+                | ((ulong)(effectiveRelax ? 1 : 0) << 20)
+                | ((ulong)(HasBoundedGrowthTargets ? 1 : 0) << 21)
+                | ((ulong)(HasSozu ? 1 : 0) << 22)
+                | ((ulong)(HasAlchemizeInDeck ? 1 : 0) << 23)
+                | ((ulong)ForcedDirectiveCount << 24)
+                | ((ulong)ForcedPotionSlotMask << 32)
+                | ((ulong)(HasAnyHealOrUnknownGeneration ? 1 : 0) << 48)
+                | ((ulong)FeedMaxHpPerKill << 56))) * 0xBF58476D1CE4E5B9UL;
+            h = (h ^ ((ulong)(uint)ForcedStrategicHpCost
+                | ((ulong)(uint)InitialPlayerHp << 16)
+                | ((ulong)(uint)InitialPlayerMaxHp << 32)
+                | ((ulong)(uint)BattleHpLostSoFar << 48))) * 0x94D049BB133111EBUL;
+            h = (h ^ ((ulong)(uint)(BrightestFlameEffectiveMaxHpLimit ?? -1)
+                | ((ulong)(ushort)InitialUpgradedCardCount << 32)
+                | ((ulong)(ushort)InitialLiveDeckCount << 48))) * 0xBF58476D1CE4E5B9UL;
+            h = (h ^ ((ulong)(uint)InitialEnemyCount
+                | ((ulong)WaterfallGiantDefId << 16)
+                | ((ulong)(ushort)ReplacementHpCredit << 32)
+                | ((ulong)EmptyRootPotionSlots << 48))) * 0x94D049BB133111EBUL;
+            h = (h ^ ((ulong)(uint)PostCombatRelicHeal.UnconditionalHeal
+                | ((ulong)(uint)PostCombatRelicHeal.WoundedHeal << 16)
+                | ((ulong)(uint)PostCombatRelicHeal.WoundedHpPercent << 32))) * 0xBF58476D1CE4E5B9UL;
+
+            if (ForcedPotionSlotMask != 0 && ForcedRootPotionDefs != null)
+            {
+                uint fMask = ForcedPotionSlotMask;
+                while (fMask != 0)
+                {
+                    int slot = System.Numerics.BitOperations.TrailingZeroCount(fMask);
+                    fMask &= fMask - 1;
+                    ushort defId = (uint)slot < (uint)ForcedRootPotionDefs.Length ? ForcedRootPotionDefs[slot] : (ushort)0;
+                    h = (h ^ ((ulong)defId | ((ulong)(uint)slot << 16))) * 0x94D049BB133111EBUL;
+                }
+            }
+
+            ReadOnlySpan<KeyValuePair<string, int>> potionOverrides = PotionThresholds.Entries;
+            for (int i = 0; i < potionOverrides.Length; i++)
+            {
+                string key = potionOverrides[i].Key;
+                ulong keyHash = 0xCBF29CE484222325UL;
+                for (int c = 0; c < key.Length; c++)
+                    keyHash = (keyHash ^ key[c]) * 0x100000001B3UL;
+                h = (h ^ keyHash) * 0x94D049BB133111EBUL;
+                h = (h ^ (ulong)(uint)potionOverrides[i].Value) * 0xBF58476D1CE4E5B9UL;
+            }
+
+            if (!IgnoreLongTermRewards)
+            {
+                GrowthValues b = EffectiveGrowthBudgets;
+                h = (h ^ ((ulong)(uint)b.HandOfGreed | ((ulong)(uint)b.TheHunt << 32))) * 0x94D049BB133111EBUL;
+                h = (h ^ ((ulong)(uint)b.Feed | ((ulong)(uint)b.Royalties << 32))) * 0xBF58476D1CE4E5B9UL;
+                h = (h ^ ((ulong)(uint)b.Alchemize | ((ulong)(uint)b.GeneticAlgorithm << 32))) * 0x94D049BB133111EBUL;
+                h = (h ^ ((ulong)(uint)b.TheScythe | ((ulong)(uint)b.Goopy << 32))) * 0xBF58476D1CE4E5B9UL;
+                h = (h ^ ((ulong)(uint)b.ForbiddenGrimoire | ((ulong)(uint)b.MadScience << 32))) * 0x94D049BB133111EBUL;
+                h = (h ^ (ulong)(uint)b.ShowOff) * 0xBF58476D1CE4E5B9UL;
+                ReadOnlySpan<KeyValuePair<string, int>> extras = b.Extras.Entries;
+                for (int i = 0; i < extras.Length; i++)
+                {
+                    string key = extras[i].Key;
+                    ulong keyHash = 0xCBF29CE484222325UL;
+                    for (int c = 0; c < key.Length; c++)
+                        keyHash = (keyHash ^ key[c]) * 0x100000001B3UL;
+                    h = (h ^ keyHash) * 0x94D049BB133111EBUL;
+                    h = (h ^ (ulong)(uint)extras[i].Value) * 0xBF58476D1CE4E5B9UL;
+                }
+            }
+
+            if (HasBoundedGrowthTargets && RequiredGrowthCounts != null)
+            {
+                int[] req = RequiredGrowthCounts;
+                for (int i = 0; i < req.Length; i++)
+                    h = (h ^ ((ulong)(uint)req[i] | ((ulong)(uint)i << 32))) * 0x94D049BB133111EBUL;
+            }
+
+            if (HasRelicTargets && RelicTargets != null)
+            {
+                HotRelicTargetEntry[] targets = RelicTargets;
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    HotRelicTargetEntry t = targets[i];
+                    ulong packed = (ulong)(uint)t.Id
+                        | ((ulong)t.StateSlot << 8)
+                        | ((ulong)t.Period << 16)
+                        | ((ulong)t.Min << 24)
+                        | ((ulong)t.Max << 32)
+                        | ((ulong)t.Priority << 40)
+                        | ((ulong)(ushort)t.HpAllowance << 48);
+                    h = (h ^ packed) * 0xBF58476D1CE4E5B9UL;
+                }
+            }
+
+            h ^= h >> 31;
+            return h;
+        }
+    }
 }
 
 /// <summary>
@@ -631,7 +892,7 @@ internal readonly record struct HotRouteKey(
     public int NetPotionOpportunityCostCenti { get; init; }
     public byte OptionalPaidPotionCount { get; init; }
     public int EndPlayerMaxHp { get; init; }
-    public byte AlchemizeCount { get; init; }
+    public ushort AlchemizeCount { get; init; }
     public byte EmptyPotionSlots { get; init; }
     public byte RouteTurn { get; init; }
     public bool IsEventDefeat { get; init; }
@@ -654,6 +915,13 @@ internal readonly record struct HotRouteKey(
 /// </summary>
 internal static class HotRouteQuality
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int EnemyHpForProgress(in HotEnemy enemy, ushort waterfallGiantDefId)
+        => enemy.SteamPhase != 0
+            || (enemy.Vital.MaxHp == HotMonsters.InfiniteHpSentinel && enemy.MonsterDefId == waterfallGiantDefId)
+            ? 0
+            : Math.Max(0, enemy.Vital.CurrentHp);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static BossHpRelief ResolveStrategicHpRelief(
         BossHpRelief encounterHpRelief,
@@ -688,10 +956,8 @@ internal static class HotRouteQuality
             : -((-centi + 50) / HotSearchConstants.HpFixedScale);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int DeathSavePremium(int deathSaveHpRestored)
-        => Math.Max(0, deathSaveHpRestored)
-            * HotSearchConstants.DeathSavePremiumPercent
-            / 100;
+    public static int DeathSavePremium(int useCount, int rootMaxHp)
+        => useCount * Math.Max(50, rootMaxHp);
 
     /// <summary>
     /// Single canonical persistent post-combat HP delta in centi-HP (<c>100 = 1.00 Persistent HP</c>).
@@ -711,7 +977,9 @@ internal static class HotRouteQuality
         bool ignoreLongTermRewards,
         int relicHpCredit = 0,
         int relicHealingHpCredit = 0,
-        int feedMaxHpExcluded = 0)
+        int feedMaxHpExcluded = 0,
+        int deathSaveUseCount = -1,
+        int potionInventoryCreditHp = 0)
     {
         int hpScale = PersistentHpScale(bossHpRelief);
         int deathSaveHp = Math.Max(0, deathSaveHpRestored);
@@ -727,9 +995,11 @@ internal static class HotRouteQuality
         int maxHpLossPenaltyCenti = bossHpRelief != BossHpRelief.RunEnding
             ? maxHpLoss * HotSearchConstants.MaxHpLossWeightCenti
             : 0;
-        int deathSavePenaltyCenti = DeathSavePremium(deathSaveHp) * HotSearchConstants.HpFixedScale;
+        int deathSavePenaltyCenti = DeathSavePremium(
+            deathSaveUseCount >= 0 ? deathSaveUseCount : (deathSaveHp > 0 ? 1 : 0), initialPlayerMaxHp)
+            * HotSearchConstants.HpFixedScale;
 
-        int totalStrategicCredit = growthHpCredit + relicHpCredit + relicHealingHpCredit;
+        int totalStrategicCredit = growthHpCredit + relicHpCredit + relicHealingHpCredit + potionInventoryCreditHp;
 
         return rawHpDelta * hpScale
             + maxHpGainCreditCenti
@@ -768,7 +1038,9 @@ internal static class HotRouteQuality
             endPlayerMaxHp: endPlayerMaxHp,
             initialPlayerMaxHp: policy.InitialPlayerMaxHp,
             deathSaveHpRestored: node.DeathSaveHpRestored,
-            growthHpCredit: node.GrowthHpCredit,
+            growthHpCredit: policy.EconomicGrowthHp(node.GrowthHpCredit, node.AlchemizeCount),
+            deathSaveUseCount: node.DeathSaveUseCount,
+            potionInventoryCreditHp: node.PotionInventoryCreditHp,
             bossHpRelief: policy.StrategicBossHpRelief,
             ignoreLongTermRewards: policy.IgnoreLongTermRewards,
             relicHpCredit: node.RelicHpCredit,
@@ -778,8 +1050,6 @@ internal static class HotRouteQuality
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             node.PotionStrategicCost,
             node.OptionalPaidPotionCount,
-            node.AlchemizeCount,
-            node.EmptyPotionSlots,
             in policy);
 
         int strategicDeficitWholeHp = RoundCentiToHp(-netHpDeltaCenti);
@@ -916,7 +1186,9 @@ internal static class HotRouteQuality
             endPlayerMaxHp: snap.PlayerMaxHp,
             initialPlayerMaxHp: policy.InitialPlayerMaxHp,
             deathSaveHpRestored: snap.DeathSaveHpRestored,
-            growthHpCredit: pureGrowthHp,
+            growthHpCredit: policy.EconomicGrowthHp(pureGrowthHp, snap.GrowthRewards.Alchemize),
+            deathSaveUseCount: snap.ProjectedDeathSaveUseCount,
+            potionInventoryCreditHp: snap.PotionInventoryCreditHp,
             bossHpRelief: policy.StrategicBossHpRelief,
             ignoreLongTermRewards: policy.IgnoreLongTermRewards,
             relicHpCredit: relicHpCredit,
@@ -1115,6 +1387,13 @@ internal static class HotRouteQuality
         in HotSearchPolicy policy,
         bool includeOptionalPotionCost = true)
         => Compare(in candidate, in current, in policy, includeOptionalPotionCost) < 0;
+
+    internal static bool IsBetterAcrossMembers(in HotRouteKey candidate, in HotRouteKey current, in HotSearchPolicy policy)
+    {
+        HotRouteKey candidateQuality = candidate with { Score = 0 };
+        HotRouteKey currentQuality = current with { Score = 0 };
+        return IsBetter(in candidateQuality, in currentQuality, in policy, includeOptionalPotionCost: true);
+    }
 
     /// <summary>
     /// Checks whether a complete victory meets the configured zero/acceptable HP loss stop target

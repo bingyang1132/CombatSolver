@@ -824,6 +824,7 @@ internal static partial class HotRootBuilder
                 hasAnyHealOrUnknown = true;
             }
         }
+        bool hasNonPotionHealOrUnknown = hasAnyHealOrUnknown;
         for (int s = 0; s < hot.PotionSlotCount && !hasAnyHealOrUnknown; s++)
         {
             ushort pId = hot.Potions[s];
@@ -879,6 +880,7 @@ internal static partial class HotRootBuilder
             UnlockedCharacterPoolsByDomain = pools.UnlockedCharPoolsByDomain,
             Dominion = HotMonsterCatalog.FindDominionByEntry(rulesSnapshot.DominionId),
             HasAnyHealOrUnknownGeneration = hasAnyHealOrUnknown,
+            HasNonPotionHealOrUnknownGeneration = hasNonPotionHealOrUnknown,
             HasRenewablePotionShapedRock = hasRenewablePotionShapedRock,
             IsFurCoatActiveInCurrentRoom = isFurCoatActiveInCurrentRoom,
             IsBossEncounter = isBoss,

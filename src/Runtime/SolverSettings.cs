@@ -77,7 +77,7 @@ internal sealed record SolverSettingsData
     public int? LegacyDeepMaxHandChoiceBranchesPerAction { get => null; init { if (!SearchMaxHandChoiceBranchesPerAction.HasValue) SearchMaxHandChoiceBranchesPerAction = value; } }
     public bool SolverDisabled { get; init; }
     public bool AutomaticCalculationEnabled { get; init; } = true;
-    public bool UseRustCombatKernel { get; init; } = true;
+    public bool UseRustCombatKernel { get; init; }
     public bool AutoEnableFullAuto { get; init; }
     public bool OnlineStatisticsEnabled { get; init; } = true;
     public bool StopFullAutoOnCombatEnd { get; init; }
@@ -170,19 +170,19 @@ internal sealed record SolverSettingsSnapshot(
     public PotionHpThresholds PotionThresholds { get; init; } = PotionHpThresholds.Default;
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
     public bool AdaptiveEscalationEnabled { get; init; } = true;
-    public bool UseRustCombatKernel { get; init; } = true;
+    public bool UseRustCombatKernel { get; init; }
 }
 
 internal static class SolverSettings
 {
-    public const int MinimumMaxCombatSolveSeconds = 1;
-    public const int MaximumMaxCombatSolveSeconds = 600;
-    public const int DefaultMaxCombatSolveSeconds = 30;
+    public const int MinimumMaxCombatSolveSeconds = (int)SearchPolicySnapshot.MinMaxCombatSolveSeconds;
+    public const int MaximumMaxCombatSolveSeconds = (int)SearchPolicySnapshot.MaxMaxCombatSolveSeconds;
+    public const int DefaultMaxCombatSolveSeconds = (int)SearchPolicySnapshot.DefaultMaxCombatSolveSeconds;
     public const int MaximumAcceptableBattleHpLoss = 100_000;
     public const float MinimumOverlayWidth = 400f;
     public const float MinimumOverlayHeight = 300f;
     public const float MaximumOverlaySize = 100_000f;
-    internal const int CurrentPerformanceMigrationVersion = 248;
+    internal const int CurrentPerformanceMigrationVersion = 250;
     private static readonly SolverPerformanceValues LowPerformance = new(
         new SolverSearchProfile(
             BeamWidth: 45,
@@ -527,11 +527,7 @@ internal static class SolverSettings
             _current = data;
     }
 
-    internal static SolverSettingsData CreateLiveDefaults()
-        => CreateCurrentDefaults() with
-        {
-            UseRustCombatKernel = false,
-        };
+    internal static SolverSettingsData CreateLiveDefaults() => CreateCurrentDefaults();
 
     internal static SolverSettingsData RoundTripForTesting(SolverSettingsData data)
         => JsonSerializer.Deserialize<SolverSettingsData>(
@@ -743,30 +739,44 @@ internal static class SolverSettings
 
     private static SolverSettingsData ApplyCurrentPerformanceMigration(SolverSettingsData data)
     {
-        if (data.PerformanceMigrationVersion >= CurrentPerformanceMigrationVersion)
+        int initialVersion = data.PerformanceMigrationVersion;
+        if (initialVersion >= CurrentPerformanceMigrationVersion)
             return data;
 
-        int solveSeconds = data.PerformanceMigrationVersion == 247
-            && data.MaxCombatSolveSeconds == 4
-                ? DefaultMaxCombatSolveSeconds
-                : data.MaxCombatSolveSeconds is >= MinimumMaxCombatSolveSeconds
-                  and <= MaximumMaxCombatSolveSeconds
-                    ? data.MaxCombatSolveSeconds
-                    : DefaultMaxCombatSolveSeconds;
+        if (initialVersion < 248)
+        {
+            int solveSeconds = initialVersion == 247
+                && data.MaxCombatSolveSeconds == 4
+                    ? DefaultMaxCombatSolveSeconds
+                    : data.MaxCombatSolveSeconds is >= MinimumMaxCombatSolveSeconds
+                      and <= MaximumMaxCombatSolveSeconds
+                        ? data.MaxCombatSolveSeconds
+                        : DefaultMaxCombatSolveSeconds;
+            data = data with
+            {
+                MaxCombatSolveSeconds = solveSeconds,
+                PerformancePreset = null,
+                SearchTimeLimitSeconds = null,
+                SearchBeamWidth = null,
+                SearchPotionFreeBeamWidth = null,
+                SearchPotionBeamWidth = null,
+                SearchMaxExpandedNodes = null,
+                SearchMaxCardBranchesPerNode = null,
+                SearchMaxPileChoiceBranchesPerAction = null,
+                SearchMaxHandChoiceBranchesPerAction = null,
+                ShowBattleDamagePerformanceHint = false,
+            };
+        }
+
+        if (initialVersion < 249)
+            data = data with { UseRustCombatKernel = false };
+
+        if (initialVersion is 248 or 249 && data.MaxCombatSolveSeconds == 30)
+            data = data with { MaxCombatSolveSeconds = DefaultMaxCombatSolveSeconds };
+
         return data with
         {
             PerformanceMigrationVersion = CurrentPerformanceMigrationVersion,
-            MaxCombatSolveSeconds = solveSeconds,
-            PerformancePreset = null,
-            SearchTimeLimitSeconds = null,
-            SearchBeamWidth = null,
-            SearchPotionFreeBeamWidth = null,
-            SearchPotionBeamWidth = null,
-            SearchMaxExpandedNodes = null,
-            SearchMaxCardBranchesPerNode = null,
-            SearchMaxPileChoiceBranchesPerAction = null,
-            SearchMaxHandChoiceBranchesPerAction = null,
-            ShowBattleDamagePerformanceHint = false,
         };
     }
 

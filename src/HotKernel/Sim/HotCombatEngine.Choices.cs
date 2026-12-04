@@ -538,6 +538,7 @@ internal static partial class HotCombatEngine
 
         ReadOnlySpan<ushort> allowedUids = GetPendingFilteredChoiceUids();
         ReadOnlySpan<ushort> excludedUids = GetPendingExcludedChoiceUids();
+        bool hasAnyUidRef = HasAnyCardUidReference(in s, cold);
 
         for (int offset = 0; offset < zoneCount; offset++)
         {
@@ -555,7 +556,7 @@ internal static partial class HotCombatEngine
             for (int prev = 0; prev < compareLimit; prev++)
             {
                 ref readonly HotCard prior = ref s.Cards[emittedCardIndices[prev]];
-                if (AreChoiceEquivalentCards(in s, pile, emittedOffsets[prev], offset, in prior, in candidate, cold))
+                if (AreChoiceEquivalentCards(in s, pile, emittedOffsets[prev], offset, in prior, in candidate, cold, hasAnyUidRef))
                 {
                     matchedClass = prev;
                     break;
@@ -667,6 +668,36 @@ internal static partial class HotCombatEngine
     private static int DrawPileChoiceBucket(int offset)
         => offset == 0 ? 0 : offset < 5 ? 1 : offset < 10 ? 2 : 3;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAnyCardUidReference(in CombatHotState s, HotColdSidecar? cold)
+    {
+        if (s.HistoryCourseUid != 0
+            || s.Fool.FirstPlayCardUid[0] != 0
+            || s.Fool.FirstPlayCardUid[1] != 0
+            || s.Fool.FirstPlayCardUid[2] != 0)
+        {
+            return true;
+        }
+        // Watcher fork：IsCardUidReferenced 还看观者状态（上一张牌、冥想延后回手），这个快速判断要跟着看。
+        if (HotWatcherState.HasAnyUid(in s.Watcher))
+            return true;
+        if (cold != null
+            && (cold.DecimalVars is { Length: > 0 }
+                || cold.CostOverflow is { Length: > 0 }
+                || cold.RuptureEntries is { Length: > 0 }
+                || cold.DampenEntries is { Length: > 0 }))
+        {
+            return true;
+        }
+        int powerCount = s.PowerCount;
+        for (int i = 0; i < powerCount; i++)
+        {
+            if (s.Powers[i].AuxCardUid != 0)
+                return true;
+        }
+        return false;
+    }
+
     internal static bool IsCardUidReferenced(in CombatHotState s, HotColdSidecar? cold, ushort uid)
     {
         if (uid == 0)
@@ -736,7 +767,8 @@ internal static partial class HotCombatEngine
         int offsetB,
         in HotCard a,
         in HotCard b,
-        HotColdSidecar? cold)
+        HotColdSidecar? cold,
+        bool hasAnyUidRef)
     {
         if (a.CardDefId != b.CardDefId)
             return false;
@@ -744,8 +776,9 @@ internal static partial class HotCombatEngine
         if (pile == HotPileKind.Draw && DrawPileChoiceBucket(offsetA) != DrawPileChoiceBucket(offsetB))
             return false;
 
-        if ((a.CardUid != 0 && IsCardUidReferenced(in s, cold, a.CardUid))
-            || (b.CardUid != 0 && IsCardUidReferenced(in s, cold, b.CardUid)))
+        if (hasAnyUidRef
+            && ((a.CardUid != 0 && IsCardUidReferenced(in s, cold, a.CardUid))
+                || (b.CardUid != 0 && IsCardUidReferenced(in s, cold, b.CardUid))))
         {
             return false;
         }

@@ -6,6 +6,8 @@ using CombatSolver.HotSearch;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
@@ -159,8 +161,1328 @@ internal static class HotKernelChecks
         VerifyHotCostModifiers();
         Console.WriteLine("[PASS] 7. HotCostModifiers inline merge, >4 cold overflow, turn-end & after-play expiration");
 
+        VerifySearchRetention();
+        Console.WriteLine("[PASS] 8. Packed relocation (dynamic index + empty-handle guard), TT dominance, and WidenAfter prefix monotonicity");
+
+        VerifySuffixLnsContracts();
+        Console.WriteLine("[PASS] 9. Wave 4D Suffix LNS trace concat & first-turn signature determinism");
+
+        VerifyLiveProgressInteractionState();
+        Console.WriteLine("[PASS] 10. SearchInteractionState & SearchProgressDisplayState live preview/takeover state machine");
+
+        VerifyAllForOneFullHandDiscardOrder();
+        VerifyBlightStrikeTotalDamageAndNesting();
+        Console.WriteLine("[PASS] 11. AllForOne full-hand discard tail ordering (0 B alloc) & BlightStrike nested/block/buffer/multi-hit TotalDamage");
+
         Console.WriteLine($"ALL --check-hot-layout CHECKS PASSED in {sw.ElapsedMilliseconds} ms");
         return 0;
+    }
+
+    private static void VerifyLiveProgressInteractionState()
+    {
+        SearchInteractionState interaction = new();
+        interaction.ResetForSearch();
+        long t0 = interaction.ProgressDisplay.StartedAtTick;
+
+        SolverProgress p1 = new(
+            StartTurnNumber: 1,
+            CurrentTurnNumber: 1,
+            CompletedTurnLayers: 0,
+            PlayDepth: 1,
+            ExpandedNodes: 10,
+            ReviewedWorldlines: 10,
+            MaxNodes: 1000,
+            FrontierNodes: 5,
+            EndedNodes: 0,
+            ElapsedMilliseconds: 10,
+            Phase: "正在搜索路线",
+            PhaseKind: SearchPhaseKind.BaselineNoPotion,
+            PhaseFocusTurn: 0);
+        interaction.PublishProgress(p1);
+        Check(interaction.TryCreateDisplayProgress(t0 + 10, out SolverProgress d1),
+            "First progress tick should display immediately without waiting 200ms.");
+        Check(d1.PhaseKind == SearchPhaseKind.BaselineNoPotion, "First display progress should preserve PhaseKind.");
+
+        // Ordinary heartbeat within 200ms stays throttled
+        SolverProgress p2 = p1 with { ExpandedNodes = 20, ReviewedWorldlines = 20, ElapsedMilliseconds = 30 };
+        interaction.PublishProgress(p2);
+        Check(!interaction.TryCreateDisplayProgress(t0 + 30, out _),
+            "Steady-state heartbeat within 200ms must remain throttled.");
+
+        // First candidate arrival flushes immediately
+        SolverSpeculativeRoutePreview ongoingPreview = new(
+            CandidateVersion: 1,
+            StartTurnNumber: 1,
+            ProjectedBattlePotionCount: 0,
+            ProjectedBattleHpLost: 4,
+            CombatEnded: false,
+            OnlyDeathRoutesFound: false,
+            HasRisk: false,
+            Turns: [])
+        {
+            Won = false,
+            Survives = true,
+        };
+        SolverProgress p3 = p2 with { SpeculativeRoutePreview = ongoingPreview, ElapsedMilliseconds = 50 };
+        interaction.PublishProgress(p3);
+        Check(interaction.TryCreateDisplayProgress(t0 + 50, out SolverProgress d3)
+            && d3.SpeculativeRoutePreview?.CandidateVersion == 1,
+            "First speculative candidate should flush immediately.");
+
+        // First victory arrival flushes immediately
+        SolverSpeculativeRoutePreview wonPreview = ongoingPreview with
+        {
+            CandidateVersion = 2,
+            CombatEnded = true,
+            Won = true,
+            CombatEndedTurn = 3,
+        };
+        SolverProgress p4 = p3 with { SpeculativeRoutePreview = wonPreview, ElapsedMilliseconds = 80 };
+        interaction.PublishProgress(p4);
+        Check(interaction.TryCreateDisplayProgress(t0 + 80, out SolverProgress d4)
+            && d4.SpeculativeRoutePreview?.Won == true,
+            "First winning speculative candidate should flush immediately.");
+
+        // Takeover request & single-shot gating
+        SolverRouteAdoptionSeed seed = new(
+            candidateVersion: 2,
+            actions: [],
+            materialize: () => throw new InvalidOperationException("Lazy materialize should not run until invoked."));
+        Check(interaction.CanAcceptTakeover && interaction.CurrentTakeoverRequest == null,
+            "Interaction must initially accept takeover.");
+        Check(interaction.RequestAdoptRoute(seed), "First RequestAdoptRoute must succeed.");
+        Check(interaction.IsAdoptingRoute && interaction.CurrentTakeoverRequest?.Kind == SearchTakeoverKind.AdoptRoute,
+            "Interaction must expose active AdoptRoute takeover request.");
+        Check(!interaction.RequestAdoptRoute(seed), "Duplicate takeover request must be rejected.");
+        SearchTakeoverRequest? completed = interaction.CompleteTakeover();
+        Check(completed?.Kind == SearchTakeoverKind.AdoptRoute && !interaction.CanAcceptTakeover,
+            "CompleteTakeover must return active request and close takeover window.");
+    }
+
+    private static void VerifySearchRetention()
+    {
+        VerifyPackedRelocation();
+        VerifyStructuralHash();
+        VerifyExtraTurnSeatProtection();
+        VerifyStructuralSpilloverPreference();
+        VerifyTtDominance();
+        VerifyWidenAfterPrefixMonotonicity();
+        VerifyTacticalSigAndBucketRetention();
+        VerifyCoordinatorGuards();
+        Check(HotSearchCoordinator.CanWidenZeroPaid(true, SolverPotionPolicy.Smart, 0, false, 1)
+            && !HotSearchCoordinator.CanWidenZeroPaid(true, SolverPotionPolicy.Smart, 0, false, 0)
+            && !HotSearchCoordinator.CanWidenZeroPaid(false, SolverPotionPolicy.Smart, 0, false, 1)
+            && !HotSearchCoordinator.CanWidenZeroPaid(true, SolverPotionPolicy.RequireAtLeastOne, 0, false, 1)
+            && !HotSearchCoordinator.CanWidenZeroPaid(true, SolverPotionPolicy.Smart, 2, false, 1)
+            && !HotSearchCoordinator.CanWidenZeroPaid(true, SolverPotionPolicy.Smart, 0, true, 1),
+            "Zero-paid portfolio eligibility disagrees with the potion ledger or root constraints.");
+    }
+
+    private static void VerifyExtraTurnSeatProtection()
+    {
+        // Case A: ExtraTurn candidate's (bucket=0, ds=false) partition has only 1 seat and it is Top-1.
+        // Fallback MUST NOT evict Bucket 1's sole survivor or Top-1.
+        using (HotNodeArena arena = new())
+        using (HotBeamRetention retention = new())
+        {
+            int b0Top1 = arena.AddNode(new HotSearchNode { Score = 1000, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 30, Hash = new HotHash128(1, 0) });
+            int b0Extra = arena.AddNode(new HotSearchNode { Score = 900, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 30, Flags = HotNodeFlags.TookExtraTurn, Hash = new HotHash128(2, 0) });
+            int b1Best = arena.AddNode(new HotSearchNode { Score = 500, ExplicitPotionCount = 1, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 30, Hash = new HotHash128(3, 0) });
+            int b1Other = arena.AddNode(new HotSearchNode { Score = 400, ExplicitPotionCount = 1, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 30, Hash = new HotHash128(4, 0) });
+
+            ReadOnlySpan<int> cands = [b0Top1, b0Extra, b1Best, b1Other];
+            Span<int> output = stackalloc int[2];
+            int kept = retention.PruneLayer(cands, arena, beamWidth: 2, output, isTurnBoundary: true);
+            Check(kept == 2 && output[0] == b0Top1 && output[1] == b1Best,
+                $"ExtraTurn fallback violated Top-1 or cross-bucket quota: kept={kept}, out=[{output[0]}, {output[1]}].");
+        }
+
+        // Case B: Death-save ExtraTurn candidate when only clean seats exist (rescueQuota == 0) MUST NOT leak into clean seats.
+        using (HotNodeArena arena = new())
+        using (HotBeamRetention retention = new())
+        {
+            int c1 = arena.AddNode(new HotSearchNode { Score = 1000, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 30, Hash = new HotHash128(11, 0) });
+            int c2 = arena.AddNode(new HotSearchNode { Score = 800, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 45, EnemyHp = 35, Hash = new HotHash128(12, 0) });
+            int c3 = arena.AddNode(new HotSearchNode { Score = 700, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 40, EnemyHp = 40, Hash = new HotHash128(13, 0) });
+            int dsExtra = arena.AddNode(new HotSearchNode { Score = 100, ExplicitPotionCount = 0, DeathSaveUseCount = 1, PlayerHp = 20, EnemyHp = 30, Flags = HotNodeFlags.TookExtraTurn, Hash = new HotHash128(14, 0) });
+
+            ReadOnlySpan<int> cands = [c1, c2, c3, dsExtra];
+            Span<int> output = stackalloc int[2];
+            int kept = retention.PruneLayer(cands, arena, beamWidth: 2, output, isTurnBoundary: true);
+            Check(kept == 2 && arena.GetRef(output[0]).DeathSaveUseCount == 0 && arena.GetRef(output[1]).DeathSaveUseCount == 0,
+                $"Death-save ExtraTurn leaked into clean beam seats: out=[{output[0]}, {output[1]}].");
+        }
+
+        // Case C: Same (bucket, deathSave) partition has a non-Top-1 seat -> replace worst non-Top-1 seat in that partition.
+        using (HotNodeArena arena = new())
+        using (HotBeamRetention retention = new())
+        {
+            int n1 = arena.AddNode(new HotSearchNode { Score = 1000, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 50, EnemyHp = 20, Hash = new HotHash128(21, 0) });
+            int n2 = arena.AddNode(new HotSearchNode { Score = 900, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 49, EnemyHp = 21, Hash = new HotHash128(22, 0) });
+            int n3 = arena.AddNode(new HotSearchNode { Score = 800, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 48, EnemyHp = 22, Hash = new HotHash128(23, 0) });
+            int extra = arena.AddNode(new HotSearchNode { Score = 700, ExplicitPotionCount = 0, DeathSaveUseCount = 0, PlayerHp = 47, EnemyHp = 23, Flags = HotNodeFlags.TookExtraTurn, Hash = new HotHash128(24, 0) });
+
+            ReadOnlySpan<int> cands = [n1, n2, n3, extra];
+            Span<int> output = stackalloc int[3];
+            int kept = retention.PruneLayer(cands, arena, beamWidth: 3, output, isTurnBoundary: true);
+            Check(kept == 3 && output[0] == n1 && output[1] == n2 && output[2] == extra,
+                $"ExtraTurn same-partition replacement failed: kept={kept}, out=[{output[0]}, {output[1]}, {output[2]}].");
+        }
+    }
+
+    private static void VerifyStructuralSpilloverPreference()
+    {
+        using HotNodeArena arena = new();
+        using HotBeamRetention retention = new();
+
+        // All candidates share identical coarse tactical signature fields; only StructuralHash and Score differ.
+        int a1 = arena.AddNode(new HotSearchNode { Score = 600, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x1111_0000_0000_0001UL, Hash = new HotHash128(1, 0) });
+        int a2 = arena.AddNode(new HotSearchNode { Score = 500, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x1111_0000_0000_0001UL, Hash = new HotHash128(2, 0) });
+        int b1 = arena.AddNode(new HotSearchNode { Score = 400, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x2222_0000_0000_0002UL, Hash = new HotHash128(3, 0) });
+        int c1 = arena.AddNode(new HotSearchNode { Score = 300, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x3333_0000_0000_0003UL, Hash = new HotHash128(4, 0) });
+        int c2 = arena.AddNode(new HotSearchNode { Score = 200, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x3333_0000_0000_0003UL, Hash = new HotHash128(5, 0) });
+        int d1 = arena.AddNode(new HotSearchNode { Score = 100, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0x4444_0000_0000_0004UL, Hash = new HotHash128(6, 0) });
+
+        // Quota 3 over [A1, A2, B1, C1] MUST pick [A1, B1, C1] rather than duplicating A2 over unseen C1.
+        ReadOnlySpan<int> four = [a1, a2, b1, c1];
+        Span<int> out3 = stackalloc int[3];
+        int kept3 = retention.PruneLayer(four, arena, beamWidth: 3, out3, isTurnBoundary: true);
+        Check(kept3 == 3 && out3[0] == a1 && out3[1] == b1 && out3[2] == c1,
+            $"Spillover selected duplicate A2 ahead of unseen C1: out=[{out3[0]}, {out3[1]}, {out3[2]}].");
+
+        // Quota 4 over [A1, A2, B1, C1, C2, D1] MUST pick all 4 distinct structures [A1, B1, C1, D1] with 0 extra heap alloc.
+        ReadOnlySpan<int> six = [a1, a2, b1, c1, c2, d1];
+        Span<int> out4 = stackalloc int[4];
+        int z1 = arena.AddNode(new HotSearchNode { Score = 600, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(11, 0) });
+        int z2 = arena.AddNode(new HotSearchNode { Score = 500, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(12, 0) });
+        int z3 = arena.AddNode(new HotSearchNode { Score = 400, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(13, 0) });
+        int z4 = arena.AddNode(new HotSearchNode { Score = 300, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(14, 0) });
+        int z5 = arena.AddNode(new HotSearchNode { Score = 200, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(15, 0) });
+        int z6 = arena.AddNode(new HotSearchNode { Score = 100, Turn = 1, PlayerHp = 50, EnemyHp = 40, StructuralHash = 0UL, Hash = new HotHash128(16, 0) });
+        ReadOnlySpan<int> sixNoStruct = [z1, z2, z3, z4, z5, z6];
+        retention.PrepareMember(6, 6);
+        _ = retention.PruneLayer(sixNoStruct, arena, beamWidth: 4, out4, isTurnBoundary: true);
+        long baseBefore = GC.GetAllocatedBytesForCurrentThread();
+        _ = retention.PruneLayer(sixNoStruct, arena, beamWidth: 4, out4, isTurnBoundary: true);
+        long baseAlloc = GC.GetAllocatedBytesForCurrentThread() - baseBefore;
+
+        _ = retention.PruneLayer(six, arena, beamWidth: 4, out4, isTurnBoundary: true);
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        int kept4 = retention.PruneLayer(six, arena, beamWidth: 4, out4, isTurnBoundary: true);
+        long structAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Check(structAlloc <= baseAlloc, $"Structural spillover added {structAlloc - baseAlloc} managed bytes (base={baseAlloc}, struct={structAlloc}).");
+        Check(kept4 == 4 && out4[0] == a1 && out4[1] == b1 && out4[2] == c1 && out4[3] == d1,
+            $"Multi-slot spillover failed to prefer unseen StructuralHash D1 over duplicate C2: out=[{out4[0]}, {out4[1]}, {out4[2]}, {out4[3]}].");
+
+        // Quota 4 over [A1, A2, B1, C1, C2] (only 3 distinct structures) MUST still fill all 4 slots (no wasted slots).
+        ReadOnlySpan<int> fiveDup = [a1, a2, b1, c1, c2];
+        Span<int> out5 = stackalloc int[5];
+        int kept5 = retention.PruneLayer(fiveDup, arena, beamWidth: 4, out5, isTurnBoundary: true);
+        Check(kept5 == 4 && out5[0] == a1 && out5[1] == a2 && out5[2] == b1 && out5[3] == c1,
+            $"Spillover fallback failed to backfill duplicate A2 after exhausting distinct structures: out=[{out5[0]}, {out5[1]}, {out5[2]}, {out5[3]}].");
+    }
+
+    private static void VerifyCoordinatorGuards()
+    {
+        // P1-3: 0-paid portfolio member MUST NOT certify when portfolio allows paid potions (even when paidPotions == false).
+        Check(!HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: false, portfolioAllowsPaid: true, allowPaid: false),
+            "0-paid member falsely certified a non-Smart portfolio that allows paid potions.");
+        Check(!HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: true, portfolioAllowsPaid: true, allowPaid: false),
+            "0-paid member falsely certified a Smart portfolio that allows paid potions.");
+        Check(!HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: true, portfolioAllowsPaid: false, allowPaid: false),
+            "Unverified Smart 0-potion pass falsely certified when root has searchable potions.");
+        Check(HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: false, portfolioAllowsPaid: true, allowPaid: true)
+            && HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: true, portfolioAllowsPaid: true, allowPaid: true)
+            && HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: true, paidPotions: false, portfolioAllowsPaid: false, allowPaid: false)
+            && !HotSearchCoordinator.CanCertifyPortfolioPass(wasLosslesslyExhausted: false, paidPotions: false, portfolioAllowsPaid: false, allowPaid: false),
+            "Portfolio certification guard disagreed on full-space or non-exhausted passes.");
+
+        // P1-4: Stage 3 widen hitting TimeLimit MUST NOT mark PracticalCompletion.
+        Check(!HotSearchCoordinator.ShouldMarkPracticalAfterStage3Widen(SearchStopReason.TimeLimit, smallTreeWin: true)
+            && HotSearchCoordinator.ShouldMarkPracticalAfterStage3Widen(SearchStopReason.PrunedFrontierExhausted, smallTreeWin: true)
+            && HotSearchCoordinator.ShouldMarkPracticalAfterStage3Widen(SearchStopReason.PostVictoryTurnLimit, smallTreeWin: true)
+            && !HotSearchCoordinator.ShouldMarkPracticalAfterStage3Widen(SearchStopReason.PrunedFrontierExhausted, smallTreeWin: false),
+            "Stage 3 widen PracticalCompletion guard failed to reject TimeLimit or honor deterministic completion.");
+
+        // UX clean zero-loss W640 stop: deterministic, honors BurningBlood full-HP cap, protects wounded/growth/paid/loss fights.
+        PostCombatRelicHealProfile noHeal = default;
+        PostCombatRelicHealProfile burningBlood = new(6, 0, 0);
+        HotRouteKey cleanZero = new(
+            Won: true, Survives: true, DeathSaveUseCount: 0, OutstandingStolen: 0, ForfeitsGold: false,
+            StrategicHpDeficit: 0, OptionalPotionStrategicCost: 0, RawPotionStrategicCost: 0,
+            GrowthHpCredit: 0, GrowthRewardCount: 0, CombatEndedTurn: 4, ProjectedBattleHpLost: 0,
+            ProjectedBattlePotionCount: 0, ExplicitPotionCount: 0, PlayerHp: 52, EnemyHp: 0, Score: 0,
+            PotionMask: 0, AmbergrisCount: 0)
+        {
+            HasCentiPrecision = true,
+            NetPersistentHpDeltaCenti = 0,
+            OptionalPaidPotionCount = 0,
+            EndPlayerMaxHp = 76,
+            AllGrowthTargetsSatisfied = true,
+            AllRelicTargetsSatisfied = true,
+        };
+        Check(HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in cleanZero, true, true, false, 0, 76, BossHpRelief.None, noHeal),
+            "Clean 0h/0p V=0 victory should stop widening after W640.");
+
+        // dev-10-style Ironclad: 4h raw loss absorbed by Burning Blood (+6) back to 80/80 MaxHP -> no persistent upside left.
+        HotRouteKey burningBloodCapped = cleanZero with { ProjectedBattleHpLost = 4, PlayerHp = 76, EndPlayerMaxHp = 80 };
+        Check(HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in burningBloodCapped, true, true, false, 0, 80, BossHpRelief.None, burningBlood),
+            "BurningBlood-capped 80/80 V=0 victory should stop widening after W640.");
+
+        // PB-061-style wounded Ironclad: 2h raw loss with Burning Blood ends at 78/108 (< MaxHP) -> still has HP upside!
+        HotRouteKey woundedHeadroom = cleanZero with { ProjectedBattleHpLost = 2, PlayerHp = 72, EndPlayerMaxHp = 108, NetPersistentHpDeltaCenti = 1000, StrategicHpDeficit = -10 };
+        Check(!HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in woundedHeadroom, true, true, false, 0, 104, BossHpRelief.None, burningBlood),
+            "Wounded fight with raw HP loss below MaxHP must keep widening.");
+
+        // Paid potion, persistent loss, growth card, or Alchemize must keep widening.
+        HotRouteKey paidWin = cleanZero with { OptionalPaidPotionCount = 1 };
+        HotRouteKey centiLoss = cleanZero with { NetPersistentHpDeltaCenti = -35 };
+        HotRouteKey withGrowth = cleanZero with { GrowthRewardCount = 1 };
+        Check(!HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in paidWin, true, true, false, 0, 76, BossHpRelief.None, noHeal)
+            && !HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in centiLoss, true, true, false, 0, 76, BossHpRelief.None, noHeal)
+            && !HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in withGrowth, true, true, false, 0, 76, BossHpRelief.None, noHeal)
+            && !HotSearchCoordinator.HasCleanZeroLossPortfolioWin(true, in cleanZero, true, true, true, 0, 76, BossHpRelief.None, noHeal),
+            "Paid-potion, centi-loss, growth, or Alchemize win must not stop widening early.");
+
+        // W6 Codex P1-1: realized post-step optional potion cost cap (dynamic RegenPotion & generated potions) without harming forced/uncapped.
+        ushort[] powerIdMap = new ushort[(int)HotPowerId.RegenPower + 1];
+        powerIdMap[(int)HotPowerId.RegenPower] = 1;
+        Dictionary<string, ushort> emptyStrMap = new(StringComparer.Ordinal);
+        Dictionary<ushort, byte> emptyRelicMap = new();
+        HotRules minRules = new()
+        {
+            Cards = [],
+            Powers =
+            [
+                null!,
+                new HotPowerDef
+                {
+                    DefId = 1,
+                    PowerId = HotPowerId.RegenPower,
+                    Entry = "REGEN_POWER",
+                    Type = PowerType.Buff,
+                    HookMask = HotHookMask.None,
+                    CanHealPlayer = true,
+                    HasRelevantTurnStartAmount = false,
+                    HasRelevantSkipDurationTick = false,
+                    SetupWeight = 0,
+                    OrderedVarNames = [],
+                    DefaultVarValues = [],
+                },
+            ],
+            Relics = [],
+            Potions =
+            [
+                null!,
+                new HotPotionDef
+                {
+                    DefId = 1,
+                    PotionId = HotCustomPotionId.RegenPotion,
+                    Entry = "REGEN_POTION",
+                    Rarity = PotionRarity.Uncommon,
+                    Target = TargetType.Self,
+                    CanHealPlayer = true,
+                    CanGenerateUnknown = false,
+                    IsCombatUsable = true,
+                },
+                new HotPotionDef
+                {
+                    DefId = 2,
+                    PotionId = HotCustomPotionId.BlockPotion,
+                    Entry = "BLOCK_POTION",
+                    Rarity = PotionRarity.Common,
+                    Target = TargetType.Self,
+                    CanHealPlayer = false,
+                    CanGenerateUnknown = false,
+                    IsCombatUsable = true,
+                },
+            ],
+            Orbs = [],
+            Enchantments = [],
+            Afflictions = [],
+            Monsters = [],
+            EffectOps = [],
+            MonsterMachines = [],
+            PowerDefIdByPowerId = powerIdMap,
+            ActiveRelicDefIds = [],
+            ActiveRelics = [],
+            StatefulRelicOrder = [],
+            TrackedRelicOrder = [],
+            RelicHooksByBit = [],
+            RelicDefIdToStateSlot = emptyRelicMap,
+            StaticRelicHookMask = 0UL,
+            RulesSnapshot = new HotCombatRulesSnapshot(GameMode.Standard, 0, 0UL, null),
+            MaxHandSize = 10,
+            EncounterGoldForfeited = false,
+            BaseMaxEnergy = 3,
+            BaseHandDraw = 5,
+            EnemySlotNames = [],
+            EnemyMonsterEntries = [],
+            RootPets = [],
+            RootAllyOwnerSlots = [],
+            CoverageManifest = new HotCoverageManifest
+            {
+                SupportedCardDefs = [],
+                SupportedPowerDefs = [],
+                SupportedRelicDefs = [],
+                SupportedMonsterDefs = [],
+                IsRootFullySupported = true,
+                UnsupportedReasons = [],
+            },
+            CardDefIdByEntry = emptyStrMap,
+            PowerDefIdByEntry = emptyStrMap,
+            RelicDefIdByEntry = emptyStrMap,
+            MonsterDefIdByEntry = emptyStrMap,
+        };
+        HotSearchPolicy regenPolicy = new(
+            relicTargets: null,
+            effectiveGrowthBudgets: default,
+            requiredGrowthCounts: null,
+            postCombatRelicHeal: default,
+            potionCarryHp: [0, 22, 12],
+            forcedPotionSlotMask: 0b0010,
+            forcedRootPotionDefs: [0, 2]);
+        CombatHotState beforeRegen = default;
+        beforeRegen.PotionSlotCount = 2;
+        beforeRegen.Potions[0] = 1; // RegenPotion
+        beforeRegen.Potions[1] = 2; // BlockPotion (forced)
+        beforeRegen.PowerCount = 1;
+        beforeRegen.Powers[0] = new HotPower { OwnerSlot = 0, PowerDefId = 1, Amount = 3 };
+        CombatHotState afterRegen = beforeRegen;
+        afterRegen.Potions[0] = 0;
+        short[] rootCosts = [22, 12];
+        int rootRegenSpend = HotPotionPolicy.ComputePotionSpendHp(in beforeRegen, in afterRegen, 0, minRules, rootCosts, in regenPolicy);
+        Check(rootRegenSpend == 31, $"Expected RegenPotion with 3 Regen stacks to cost 31 HP, got {rootRegenSpend}.");
+        Check(HotPotionPolicy.ExceedsOptionalPotionStrategicCostCap(0, rootRegenSpend, optionalPaidCountDelta: 1, maxOptionalPotionStrategicCost: 22),
+            "Root RegenPotion exceeding cap after post-step recompute must be rejected.");
+        beforeRegen.CombatGeneratedPotionMask = 0b0001;
+        int genRegenSpend = HotPotionPolicy.ComputePotionSpendHp(in beforeRegen, in afterRegen, 0, minRules, rootCosts, in regenPolicy);
+        Check(genRegenSpend == 9, $"Expected generated RegenPotion with 3 Regen stacks to have net spend 9 HP, got {genRegenSpend}.");
+        Check(HotPotionPolicy.ExceedsOptionalPotionStrategicCostCap(0, genRegenSpend, optionalPaidCountDelta: 1, maxOptionalPotionStrategicCost: 8),
+            "Generated RegenPotion exceeding cap must be rejected.");
+        Check(!HotPotionPolicy.ExceedsOptionalPotionStrategicCostCap(22, 0, optionalPaidCountDelta: 0, maxOptionalPotionStrategicCost: 0)
+            && !HotPotionPolicy.ExceedsOptionalPotionStrategicCostCap(22, rootRegenSpend, optionalPaidCountDelta: 1, maxOptionalPotionStrategicCost: -1)
+            && !HotPotionPolicy.ExceedsOptionalPotionStrategicCostCap(0, 0, optionalPaidCountDelta: 1, maxOptionalPotionStrategicCost: 0),
+            "Forced slots, uncapped policies, and zero-net-cost generated potions must never be rejected.");
+
+        // 1.0.7 Bug #6: generated potions respect explicit PotionThresholds overrides & EntropicBrew relaxes 1-potion deadlock.
+        PotionHpThresholds genOverrides = PotionHpThresholds.Default
+            .WithOverride("REGEN_POTION", 10)
+            .WithOverride("BLOCK_POTION", 15);
+        HotSearchPolicy overriddenGenPolicy = new(
+            relicTargets: null,
+            effectiveGrowthBudgets: default,
+            requiredGrowthCounts: null,
+            postCombatRelicHeal: default,
+            potionCarryHp: [0, 10, 15],
+            potionThresholds: genOverrides,
+            entropicBrewSlotMask: 0b0010);
+        int genRegenOverriddenSpend = HotPotionPolicy.ComputePotionSpendHp(
+            in beforeRegen, in afterRegen, 0, minRules, rootCosts, in overriddenGenPolicy);
+        Check(genRegenOverriddenSpend == 0,
+            $"Generated RegenPotion with explicit override=10 must skip dynamic 31 HP surcharge and have 0 extra spend, got {genRegenOverriddenSpend}.");
+        int genRegenKeptCredit = HotPotionPolicy.InventoryCreditHp(in beforeRegen, emptySlots: 0, in overriddenGenPolicy);
+        Check(genRegenKeptCredit == 10,
+            $"Kept generated RegenPotion with override=10 must credit 10 HP inventory value, got {genRegenKeptCredit}.");
+        long threshFpAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        ulong fpNoThresh = regenPolicy.ComputeEvalCacheFingerprint();
+        ulong fpWithThresh = overriddenGenPolicy.ComputeEvalCacheFingerprint();
+        long threshFpAllocAfter = GC.GetAllocatedBytesForCurrentThread() - threshFpAllocBefore;
+        Check(threshFpAllocAfter == 0, $"ComputeEvalCacheFingerprint with PotionThresholds allocated {threshFpAllocAfter} bytes.");
+        Check(fpNoThresh != fpWithThresh, "PotionThresholds overrides must distinguish eval cache fingerprint.");
+
+        // EntropicBrew consumed (bit 1) unlocks generated potion at slot 0 under maxOptionalPaidPotions == 1,
+        // while keeping non-Entropic generated potions, second root paid potions, and maxOptionalPaidPotions == 0 blocked.
+        CombatHotState afterEntropic = default;
+        afterEntropic.PotionSlotCount = 2;
+        afterEntropic.Potions[0] = 2; // generated BlockPotion
+        afterEntropic.Potions[1] = 0;
+        afterEntropic.CombatGeneratedPotionMask = 0b0001;
+        Check(HotPotionPolicy.TryClassifyPotionUseForPass(
+                in afterEntropic, 0, 2, minRules, rootCosts, in overriddenGenPolicy,
+                allowPaidOptionalPotions: true, allowZeroCostOptionalPotions: true, allowForcedPotions: false,
+                currentExplicitPotionCount: 1, maxPotionUses: -1,
+                out bool entGenIsGen, out _, out _, out byte entGenPaidDelta, out _,
+                currentOptionalPaidPotionCount: 1, maxOptionalPaidPotions: 1,
+                currentPotionStrategicCost: 18, maxOptionalPotionStrategicCost: 27,
+                currentPotionMask: 0b0010)
+            && entGenIsGen && entGenPaidDelta == 1,
+            "Generated potion after consuming root EntropicBrew must be admitted under maxOptionalPaidPotions == 1.");
+        Check(!HotPotionPolicy.TryClassifyPotionUseForPass(
+                in afterEntropic, 0, 2, minRules, rootCosts, in overriddenGenPolicy,
+                allowPaidOptionalPotions: true, allowZeroCostOptionalPotions: true, allowForcedPotions: false,
+                currentExplicitPotionCount: 1, maxPotionUses: -1,
+                out _, out _, out _, out _, out _,
+                currentOptionalPaidPotionCount: 1, maxOptionalPaidPotions: 1,
+                currentPotionStrategicCost: 9, maxOptionalPotionStrategicCost: 27,
+                currentPotionMask: 0b0000),
+            "Generated potion without root EntropicBrew consumption must stay blocked at maxOptionalPaidPotions == 1.");
+        Check(!HotPotionPolicy.TryClassifyPotionUseForPass(
+                in afterEntropic, 0, 2, minRules, rootCosts, in overriddenGenPolicy,
+                allowPaidOptionalPotions: true, allowZeroCostOptionalPotions: true, allowForcedPotions: false,
+                currentExplicitPotionCount: 1, maxPotionUses: -1,
+                out _, out _, out _, out _, out _,
+                currentOptionalPaidPotionCount: 1, maxOptionalPaidPotions: 0,
+                currentPotionStrategicCost: 18, maxOptionalPotionStrategicCost: 27,
+                currentPotionMask: 0b0010),
+            "maxOptionalPaidPotions == 0 must never allow generated paid potions even after EntropicBrew.");
+        CombatHotState rootSecondPotion = afterEntropic;
+        rootSecondPotion.CombatGeneratedPotionMask = 0;
+        Check(!HotPotionPolicy.TryClassifyPotionUseForPass(
+                in rootSecondPotion, 0, 2, minRules, rootCosts, in overriddenGenPolicy,
+                allowPaidOptionalPotions: true, allowZeroCostOptionalPotions: true, allowForcedPotions: false,
+                currentExplicitPotionCount: 1, maxPotionUses: -1,
+                out _, out _, out _, out _, out _,
+                currentOptionalPaidPotionCount: 1, maxOptionalPaidPotions: 1,
+                currentPotionStrategicCost: 18, maxOptionalPotionStrategicCost: 40,
+                currentPotionMask: 0b0010),
+            "Second root paid potion must still be blocked under maxOptionalPaidPotions == 1 even after EntropicBrew.");
+
+        // Forced EntropicBrew with 0 optional root potions must still unlock Smart paid pass for generated outputs (unless Sozu or Disabled).
+        HotSearchPolicy forcedEntropicPolicy = new(
+            relicTargets: null,
+            effectiveGrowthBudgets: default,
+            requiredGrowthCounts: null,
+            postCombatRelicHeal: default,
+            potionCarryHp: [0, 22, 12],
+            forcedPotionSlotMask: 0b0010,
+            forcedRootPotionDefs: [0, 2],
+            entropicBrewSlotMask: 0b0010,
+            effectivePotionPolicy: SolverPotionPolicy.Smart,
+            hasSozu: false);
+        HotSearchPolicy forcedEntropicSozu = new(
+            relicTargets: null,
+            effectiveGrowthBudgets: default,
+            requiredGrowthCounts: null,
+            postCombatRelicHeal: default,
+            potionCarryHp: [0, 22, 12],
+            forcedPotionSlotMask: 0b0010,
+            forcedRootPotionDefs: [0, 2],
+            entropicBrewSlotMask: 0b0010,
+            effectivePotionPolicy: SolverPotionPolicy.Smart,
+            hasSozu: true);
+        HotSearchPolicy forcedEntropicDisabled = new(
+            relicTargets: null,
+            effectiveGrowthBudgets: default,
+            requiredGrowthCounts: null,
+            postCombatRelicHeal: default,
+            potionCarryHp: [0, 22, 12],
+            forcedPotionSlotMask: 0b0010,
+            forcedRootPotionDefs: [0, 2],
+            entropicBrewSlotMask: 0b0010,
+            effectivePotionPolicy: SolverPotionPolicy.Disabled,
+            hasSozu: false);
+        HotRouteKey cleanBaseline = default(HotRouteKey) with
+        {
+            Won = true,
+            Survives = true,
+            PotionMask = 0b0010,
+            ExplicitPotionCount = 1,
+        };
+        Check(forcedEntropicPolicy.HasForcedEntropicBrew
+            && HotPotionPolicy.ShouldRunSmartPotionPass(in cleanBaseline, in forcedEntropicPolicy)
+            && HotPotionPolicy.CanAnyPaidPotionImproveOn(in cleanBaseline, in forcedEntropicPolicy)
+            && !HotPotionPolicy.ShouldRunSmartPotionPass(in cleanBaseline, in forcedEntropicSozu)
+            && !HotPotionPolicy.ShouldRunSmartPotionPass(in cleanBaseline, in forcedEntropicDisabled),
+            "Forced EntropicBrew (without Sozu/Disabled) must unlock Smart paid pass for its generated potions.");
+
+        // W6 Codex P1-2: choice/branch truncation (e.g. Stage 2 Turn-1 25->24) must mark prefixPruned for widen gating.
+        Check(!HotSearchCoordinator.IsPrefixPruned(default)
+            && HotSearchCoordinator.IsPrefixPruned(new HotWaveStats { BranchTruncations = 1 }),
+            "BranchTruncations > 0 must be included in prefixPruned widening check.");
+
+        // W6 Codex P2-1: eval cache fingerprint includes exact relic/growth targets with 0 heap alloc, and clean rollout key includes forced Pilot B eligibility.
+        HotSearchPolicy relicRangeA = new([new(RelicCounterId.PenNib, 0, 10, 8, 9, 1, 15)], default, null, default);
+        HotSearchPolicy relicRangeB = new([new(RelicCounterId.PenNib, 0, 10, 9, 9, 1, 15)], default, null, default);
+        HotSearchPolicy relicAllowC = new([new(RelicCounterId.PenNib, 0, 10, 8, 9, 1, 20)], default, null, default);
+        HotSearchPolicy growthReqA = new(null, new GrowthValues(Feed: 15), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], default);
+        HotSearchPolicy growthReqB = new(null, new GrowthValues(Feed: 15), [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0], default);
+        HotSearchPolicy growthBudC = new(null, new GrowthValues(Feed: 25), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], default);
+        long fpAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        ulong fpRA = relicRangeA.ComputeEvalCacheFingerprint();
+        ulong fpRB = relicRangeB.ComputeEvalCacheFingerprint();
+        ulong fpRC = relicAllowC.ComputeEvalCacheFingerprint();
+        ulong fpGA = growthReqA.ComputeEvalCacheFingerprint();
+        ulong fpGB = growthReqB.ComputeEvalCacheFingerprint();
+        ulong fpGC = growthBudC.ComputeEvalCacheFingerprint();
+        long fpAllocAfter = GC.GetAllocatedBytesForCurrentThread() - fpAllocBefore;
+        Check(fpAllocAfter == 0, $"ComputeEvalCacheFingerprint allocated {fpAllocAfter} bytes.");
+        Check(fpRA != fpRB && fpRA != fpRC && fpRB != fpRC, "Relic target range/allowance changes must alter eval cache fingerprint.");
+        Check(fpGA != fpGB && fpGA != fpGC && fpGB != fpGC, "Growth required count/budget changes must alter eval cache fingerprint.");
+        Check(HotRolloutEvaluator.RequiresForcedPilotB(parentPotionMask: 0b0000, minRules, in regenPolicy)
+            && !HotRolloutEvaluator.RequiresForcedPilotB(parentPotionMask: 0b0010, minRules, in regenPolicy),
+            "Forced potion path mask must determine clean rollout Pilot B eligibility.");
+        HotHash128 sampleHash = new(0x1234_5678_9ABC_DEF0UL, 0x0FED_CBA9_8765_4321UL);
+        HotRolloutEvaluator.ComputeRolloutCacheKeys(in sampleHash, fpRA, forcePilotB: false, out ulong kLo0, out ulong kHi0);
+        HotRolloutEvaluator.ComputeRolloutCacheKeys(in sampleHash, fpRA, forcePilotB: true, out ulong kLo1, out ulong kHi1);
+        Check(kLo0 != kLo1 || kHi0 != kHi1, "Clean rollout cache key must distinguish forced Pilot B eligibility.");
+
+        // W6 Codex P2-3: suffix LNS dedup key must include effective nodeQuota and turnHorizon.
+        var tabuT1Key = HotSearchCoordinator.BuildSuffixJobKey(in sampleHash, 0, 0, true, HotEvalMode.Balanced, 480, true, false, false, 0, nodeQuota: 48_000, turnHorizon: 0);
+        var primaryT1Key = HotSearchCoordinator.BuildSuffixJobKey(in sampleHash, 0, 0, true, HotEvalMode.Balanced, 480, true, false, false, 0, nodeQuota: 200_000, turnHorizon: 0);
+        var lockedHorizonKey = HotSearchCoordinator.BuildSuffixJobKey(in sampleHash, 0, 0, true, HotEvalMode.Balanced, 480, true, false, false, 0, nodeQuota: 200_000, turnHorizon: 18);
+        var primaryT1Dup = HotSearchCoordinator.BuildSuffixJobKey(in sampleHash, 0, 0, true, HotEvalMode.Balanced, 480, true, false, false, 0, nodeQuota: 200_000, turnHorizon: 0);
+        Check(!tabuT1Key.Equals(primaryT1Key) && !primaryT1Key.Equals(lockedHorizonKey) && primaryT1Key.Equals(primaryT1Dup),
+            "Suffix LNS dedup key must distinguish nodeQuota and turnHorizon while preserving exact duplicates.");
+    }
+
+    private static void VerifyStructuralHash()
+    {
+        CombatHotState baseState = BuildPopulated30CardState(uidOffset: 0, dirtyPadding: false);
+        HotColdSidecar? baseCold = null;
+        byte[] bufA = new byte[HotLimits.MaxPackedStateBytes];
+        byte[] bufB = new byte[HotLimits.MaxPackedStateBytes];
+
+        CombatHotState a = baseState;
+        int lenA = HotStatePacker.Pack(ref a, ref baseCold, bufA, canonicalize: true);
+        ulong hBase = HotHash.ComputeStructuralHash(bufA.AsSpan(0, lenA), baseCold);
+        Check(hBase != 0UL, "StructuralHash returned sentinel 0.");
+
+        // 1. Zero-RNG invariance: mutating RNG streams must not alter StructuralHash.
+        CombatHotState b = baseState;
+        b.Rng[0].S0 ^= 0x123456789ABCDEF0UL;
+        b.Rng[0].Counter += 7;
+        b.Rng[3].S2 ^= 0xFEDCBA9876543210UL;
+        b.NextCreatureId += 5;
+        HotColdSidecar? coldB = null;
+        int lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) == hBase,
+            "StructuralHash leaked RNG or NextCreatureId.");
+
+        // 2. Order-invariance on DiscardPile, Hand, ExhaustPile, and Powers.
+        b = baseState;
+        if (b.DiscardCount >= 2)
+        {
+            int d0 = b.DiscardStart;
+            (b.Cards[d0], b.Cards[d0 + 1]) = (b.Cards[d0 + 1], b.Cards[d0]);
+        }
+        if (b.HandCount >= 2)
+            (b.Cards[0], b.Cards[1]) = (b.Cards[1], b.Cards[0]);
+        if (b.PowerCount >= 2)
+            (b.Powers[0], b.Powers[1]) = (b.Powers[1], b.Powers[0]);
+        coldB = null;
+        lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) == hBase,
+            "StructuralHash failed permutation invariance on Hand/Discard/Powers.");
+
+        // 3. Order-sensitivity on DrawPile.
+        b = baseState;
+        if (b.DrawCount >= 2)
+        {
+            int dr0 = b.DrawStart;
+            (b.Cards[dr0], b.Cards[dr0 + 1]) = (b.Cards[dr0 + 1], b.Cards[dr0]);
+            coldB = null;
+            lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+            Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) != hBase,
+                "StructuralHash ignored DrawPile order.");
+        }
+
+        // 4. Semantic sensitivity: Enemy split HP, Fool arrows, Orbs, Stars, Powers, Cold DetachedCards.
+        b = baseState;
+        if (b.EnemyCount >= 2)
+        {
+            b.Enemies[0].Vital.CurrentHp -= 5;
+            b.Enemies[1].Vital.CurrentHp += 5;
+        }
+        else if (b.EnemyCount == 1)
+        {
+            b.Enemies[0].Vital.Block += 5;
+        }
+        coldB = null;
+        lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) != hBase,
+            "StructuralHash ignored Enemy state.");
+
+        b = baseState;
+        b.Stars += 1;
+        coldB = null;
+        lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) != hBase,
+            "StructuralHash ignored Stars.");
+
+        b = baseState;
+        b.Fool.MelodyCardsFinished += 1;
+        coldB = null;
+        lenB = HotStatePacker.Pack(ref b, ref coldB, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), coldB) != hBase,
+            "StructuralHash ignored Fool state.");
+
+        b = baseState;
+        HotColdSidecar? detachedCold = new(DetachedCards: [new HotCard { CardDefId = 42 }]);
+        lenB = HotStatePacker.Pack(ref b, ref detachedCold, bufB, canonicalize: true);
+        Check(HotHash.ComputeStructuralHash(bufB.AsSpan(0, lenB), detachedCold) != hBase,
+            "StructuralHash ignored Cold sidecar.");
+    }
+
+    private static void VerifySuffixLnsContracts()
+    {
+        HotAction play0 = new(HotActionKind.PlayCard, 0, -1);
+        HotAction pot1 = new(HotActionKind.UsePotion, 1, -1);
+        HotAction endTurn = new(HotActionKind.EndTurn, 0, -1);
+        HotAction play2 = new(HotActionKind.PlayCard, 2, 0);
+
+        HotStepTrace empty = default;
+        Check(HotSuffixLns.ComputeFirstTurnPrefixSignature(in empty, out byte emptyPot) == 0UL && emptyPot == 0,
+            "Empty HotStepTrace must yield zero first-turn signature.");
+
+        HotStepTrace midTurnOnly = new([play0, play2], [[], []], firstTurnBoundaryStepCount: 0);
+        Check(HotSuffixLns.ComputeFirstTurnPrefixSignature(in midTurnOnly, out _) == 0UL,
+            "Mid-turn trace without EndTurn must yield zero first-turn signature.");
+
+        HotStepTrace tA = new(
+            [play0, pot1, endTurn, play2],
+            [[], [new HotChoiceSelection(HotChoiceKind.HandCard, 3, 10)], [], []],
+            firstTurnBoundaryStepCount: 3);
+        HotStepTrace tB = new(
+            [play0, pot1, endTurn, play0],
+            [[], [new HotChoiceSelection(HotChoiceKind.HandCard, 3, 10)], [], []],
+            firstTurnBoundaryStepCount: 3);
+        HotStepTrace tC = new(
+            [play0, endTurn, play2],
+            [[], [], []],
+            firstTurnBoundaryStepCount: 2);
+
+        ulong sigA = HotSuffixLns.ComputeFirstTurnPrefixSignature(in tA, out byte potA);
+        ulong sigB = HotSuffixLns.ComputeFirstTurnPrefixSignature(in tB, out byte potB);
+        ulong sigC = HotSuffixLns.ComputeFirstTurnPrefixSignature(in tC, out byte potC);
+        Check(sigA != 0UL && sigA == sigB && potA == 1 && potB == 1,
+            "Identical T1 prefixes with different T2 suffixes must produce identical T1 signatures and potion counts.");
+        Check(sigC != 0UL && sigC != sigA && potC == 0,
+            "Distinct T1 prefixes must produce distinct T1 signatures.");
+
+        HotStepTrace suffix = new([play2, endTurn], [[], []], firstTurnBoundaryStepCount: 2);
+        HotStepTrace joined = HotStepTrace.Concat(in tA, 3, in suffix);
+        Check(joined.Length == 5
+            && joined.FirstTurnBoundaryStepCount == 3
+            && joined.Actions[2].Kind == HotActionKind.EndTurn
+            && joined.Actions[3].Kind == HotActionKind.PlayCard
+            && joined.Actions[3].SlotOrHandIdx == 2
+            && joined.Choices[1].Length == 1
+            && joined.Choices[1][0].CardUidOrIndex == 3,
+            "HotStepTrace.Concat did not preserve exact prefix + suffix actions/choices/T1 boundary.");
+    }
+
+    private static void VerifyPackedRelocation()
+    {
+        using HotNodeArena nodes = new();
+        using PackedStateArena source = new();
+        using PackedStateArena destination = new();
+        HotSearchNode root = new() { ParentId = -1 };
+        source.Reserve(HotLimits.MaxPackedStateBytes).Fill(0x52);
+        root.StateHandle = source.CommitReserved(HotLimits.MaxPackedStateBytes);
+        int rootId = nodes.AddNode(in root);
+        HotSearchNode middle = new() { ParentId = rootId };
+        source.Reserve(32).Fill(0x33);
+        middle.StateHandle = source.CommitReserved(32);
+        int middleId = nodes.AddNode(in middle);
+        HotSearchNode terminal = new() { ParentId = middleId, Flags = HotNodeFlags.IsTerminal };
+        int terminalId = nodes.AddNode(in terminal);
+        HotSearchNode tail = new() { ParentId = middleId };
+        source.Reserve(48).Fill(0x17);
+        tail.StateHandle = source.CommitReserved(48);
+        int tailId = nodes.AddNode(in tail);
+        destination.PrepareAdditionalBytes(root.StateHandle.Length + tail.StateHandle.Length);
+        Span<int> live = stackalloc int[4] { tailId, rootId, terminalId, tailId };
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        long liveBytes = nodes.MarkPackedStates(live);
+        nodes.MovePackedStates(source, destination, move: true);
+        long allocation = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(allocation == 0, $"Packed relocation allocated {allocation} managed bytes.");
+        Check(liveBytes == root.StateHandle.Length + tail.StateHandle.Length, "The packed live set counted an ID twice.");
+        Check((nodes.GetRef(terminalId).Flags & HotNodeFlags.LivePackedState) == 0,
+            "MarkPackedStates left LivePackedState set on an empty-handle node.");
+        Check(nodes.GetRef(middleId).StateHandle == default && nodes.GetRef(tailId).ParentId == middleId,
+            "Packed relocation changed an action link or retained a dropped handle.");
+        Check(nodes.GetRef(rootId).StateHandle.Offset == 0
+            && nodes.GetRef(tailId).StateHandle.Offset == root.StateHandle.Length
+            && destination.GetSpan(nodes.GetRef(rootId).StateHandle)[0] == 0x52
+            && destination.GetSpan(nodes.GetRef(tailId).StateHandle)[0] == 0x17,
+            "Packed relocation changed bytes or node order.");
+
+        // Verify _packedNodeIds grows cleanly beyond initial 16,384 capacity.
+        using HotNodeArena grown = new();
+        using PackedStateArena smallSource = new();
+        using PackedStateArena smallDest = new();
+        smallSource.Reserve(8).Fill(0x2A);
+        HotStateHandle sharedHandle = smallSource.CommitReserved(8);
+        const int extraCount = 16_500;
+        Check(grown.TryPrepareBatch(extraCount, 0), "TryPrepareBatch failed for dynamic packed-index growth.");
+        int lastId = -1;
+        for (int i = 0; i < extraCount; i++)
+        {
+            HotSearchNode n = new() { ParentId = lastId, StateHandle = sharedHandle };
+            lastId = grown.AddNode(in n);
+        }
+        Span<int> singleLive = stackalloc int[1] { lastId };
+        long grownBytes = grown.MarkPackedStates(singleLive);
+        smallDest.PrepareAdditionalBytes(grownBytes);
+        grown.MovePackedStates(smallSource, smallDest, move: true);
+        Check(grownBytes == 8 && grown.GetRef(lastId).StateHandle.Length == 8
+            && smallDest.GetSpan(grown.GetRef(lastId).StateHandle)[0] == 0x2A,
+            "Dynamic packed-index growth lost live state relocation.");
+    }
+
+    private static void VerifyTtDominance()
+    {
+        using PackedStateArena states = new();
+        using HotTranspositionTable tt = new();
+        states.Reserve(8).Fill(0x52);
+        HotStateHandle handle = states.CommitReserved(8);
+        HotHash128 hash = HotHash.ComputeHash(states.GetSpan(handle), null);
+        HotTtQuality existing = new(100, 0, 0, 0, 0, 48, 0b0010, 0, 2, 0, 0, 2, 1, 16);
+        HotTtProbeData probe = new(hash, existing);
+        tt.InsertAdmitted(in probe, handle, null, states, resolvedSlot: -1);
+
+        HotTtResult Classify(HotTtQuality candidate)
+        {
+            HotTtProbeData checkedProbe = new(hash, candidate);
+            return tt.CheckDominance(in checkedProbe, states.GetSpan(handle), null, states, out _);
+        }
+
+        Check(Classify(existing with { ActionCount = 47, Score = 90 }) == HotTtResult.Admitted,
+            "TT discarded a path with fewer total actions.");
+        Check(Classify(existing with { RemainingTurnActions = 17 }) == HotTtResult.Admitted,
+            "TT discarded the path with more remaining turn actions.");
+        Check(Classify(existing with { ExplicitPotionProgress = 1 }) == HotTtResult.Admitted
+            && Classify(existing with { ExplicitPotionProgress = 3 }) == HotTtResult.Admitted,
+            "TT combined distinct explicit-potion progress.");
+        Check(Classify(existing with { RemainingPotionUses = 2 }) == HotTtResult.Admitted,
+            "TT discarded the path with more remaining potion uses.");
+        Check(Classify(existing with { ForcedPotionMask = 0b0100 }) == HotTtResult.Admitted,
+            "TT combined different forced slots.");
+        Check(Classify(existing with { ActionCount = 49, ForcedPotionMask = 0 }) == HotTtResult.Dominated,
+            "TT failed to prune a state dominated on action count and forced progress.");
+
+        // Verify cross-compaction TT survival for both still-live (remapped handle) and reclaimed (hash+length+cold) nodes.
+        using HotNodeArena ttNodes = new();
+        using PackedStateArena arenaA = new();
+        using PackedStateArena arenaB = new();
+        using HotTranspositionTable ttMid = new();
+        HotColdSidecar coldA = new(MonsterLogs: [new(0, [1, 2])]);
+        HotColdSidecar coldB = new(MonsterLogs: [new(0, [1, 3])]);
+
+        arenaA.Reserve(16).Fill(0x41);
+        HotStateHandle hLive = arenaA.CommitReserved(16);
+        HotHash128 hashLive = HotHash.ComputeHash(arenaA.GetSpan(hLive), coldA);
+        int liveId = ttNodes.AddNode(new HotSearchNode { ParentId = -1, StateHandle = hLive, Hash = hashLive, Cold = coldA });
+        HotTtProbeData probeLive = new(hashLive, existing);
+        ttMid.InsertAdmitted(in probeLive, hLive, coldA, arenaA, resolvedSlot: -1, nodeId: liveId);
+
+        arenaA.Reserve(24).Fill(0x7B);
+        HotStateHandle hDead = arenaA.CommitReserved(24);
+        HotHash128 hashDead = HotHash.ComputeHash(arenaA.GetSpan(hDead), coldA);
+        int deadId = ttNodes.AddNode(new HotSearchNode { ParentId = liveId, StateHandle = hDead, Hash = hashDead, Cold = coldA });
+        HotTtProbeData probeDead = new(hashDead, existing);
+        ttMid.InsertAdmitted(in probeDead, hDead, coldA, arenaA, resolvedSlot: -1, nodeId: deadId);
+
+        byte[] liveBytesCopy = arenaA.GetSpan(hLive).ToArray();
+        byte[] deadBytesCopy = arenaA.GetSpan(hDead).ToArray();
+        Span<int> liveOnly = stackalloc int[1] { liveId };
+        long bytesToCopy = ttNodes.MarkPackedStates(liveOnly);
+        arenaB.PrepareAdditionalBytes(bytesToCopy);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        ttNodes.MovePackedStates(arenaA, arenaB, move: true);
+        ttMid.RelocateHandles(ttNodes);
+        arenaA.Reset();
+        HotTtResult liveAfter = ttMid.CheckDominance(in probeLive, liveBytesCopy, coldA, arenaB, out _);
+        HotTtResult deadAfter = ttMid.CheckDominance(in probeDead, deadBytesCopy, coldA, arenaB, out _);
+        HotTtResult deadColdMismatch = ttMid.CheckDominance(in probeDead, deadBytesCopy, coldB, arenaB, out _);
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        Check(allocAfter == 0, $"Cross-compaction TT relocation allocated {allocAfter} managed bytes.");
+        Check(ttMid.ActiveEntryCount == 2, $"Expected 2 surviving TT entries across mid-turn compaction, got {ttMid.ActiveEntryCount}.");
+        Check(liveAfter == HotTtResult.Dominated, "TT failed to prune still-live remapped entry after compaction.");
+        Check(deadAfter == HotTtResult.DominatedFingerprintOnly, $"Expected DominatedFingerprintOnly for reclaimed TT entry, got {deadAfter}.");
+        Check(ttMid.FingerprintOnlyDominatedPrunes == 1 && ttMid.DominatedPrunes == 2,
+            $"Unexpected TT prune counters after compaction: exact+fp={ttMid.DominatedPrunes}, fpOnly={ttMid.FingerprintOnlyDominatedPrunes}.");
+        Check(deadColdMismatch == HotTtResult.Admitted, "TT falsely matched a reclaimed entry with mismatched cold sidecar.");
+
+        // W6 Codex P2-2: fingerprint-only post-compaction TT prunes MUST exclude IsNoVictoryExhausted certification.
+        HotWaveStats exactTtOnly = new() { TranspositionPrunes = 3, FingerprintOnlyTranspositionPrunes = 0 };
+        HotWaveStats fpTtPruned = new() { TranspositionPrunes = 3, FingerprintOnlyTranspositionPrunes = 1 };
+        Check(HotSearchCoordinator.CanCertifyNoVictoryExhaustion(false, false, false, false, false, false,
+                SearchStopReason.None, false, false, SearchBoundaryReason.None, true, in exactTtOnly)
+            && !HotSearchCoordinator.CanCertifyNoVictoryExhaustion(false, false, false, false, false, false,
+                SearchStopReason.None, false, false, SearchBoundaryReason.None, true, in fpTtPruned),
+            "IsNoVictoryExhausted must reject passes with any fingerprint-only TT prunes.");
+    }
+
+    private static void VerifyWidenAfterPrefixMonotonicity()
+    {
+        SolverSearchProfile w960 = SolverSearchProfile.Wide(960, 780_000) with { MaxPileChoiceBranchesPerAction = 36 };
+        HotPassOutcome combinedLimit = default(HotPassOutcome) with
+        {
+            StopReason = SearchStopReason.PrunedFrontierExhausted,
+            Stats = new HotWaveStats { HitBeamLimit = true, HitPileChoiceLimit = true },
+        };
+
+        SolverSearchProfile? next30 = HotSearchCoordinator.WidenAfter(w960, in combinedLimit, widthCeiling: 960, victoryHasUpside: true);
+        SolverSearchProfile? next60 = HotSearchCoordinator.WidenAfter(w960, in combinedLimit, widthCeiling: 1_280, victoryHasUpside: true);
+        Check(next30 == next60 && next30 is { BeamWidth: 960, MaxPileChoiceBranchesPerAction: 44, MaxExpandedNodes: 780_000 },
+            $"WidenAfter diverged on combined beam+pile limit: 30s={next30}, 60s={next60}");
+
+        HotPassOutcome beamOnly = default(HotPassOutcome) with
+        {
+            StopReason = SearchStopReason.PostVictoryTurnLimit,
+            Stats = new HotWaveStats { HitBeamLimit = true },
+        };
+        SolverSearchProfile? rung30 = HotSearchCoordinator.WidenAfter(next30!, in beamOnly, widthCeiling: 960, victoryHasUpside: true);
+        SolverSearchProfile? rung60 = HotSearchCoordinator.WidenAfter(next60!, in beamOnly, widthCeiling: 1_280, victoryHasUpside: true);
+        Check(rung30 is null && rung60 is { BeamWidth: 1_280, MaxPileChoiceBranchesPerAction: 44 },
+            $"WidenAfter failed beam-rung gating after same-width retry: 30s={rung30}, 60s={rung60}");
+
+        foreach ((int budget, int ceiling) in new[] { (5, 640), (15, 1920), (30, 1920), (60, 1920), (180, 1920), (600, 1920) })
+        {
+            Check(HotSearchCoordinator.PortfolioWidthCeiling(1000L * budget) == ceiling, $"Wrong {budget}s ceiling.");
+            SolverSearchProfile current = SolverSearchProfile.Wide(640, 520_000);
+            while (HotSearchCoordinator.WidenAfter(current, in beamOnly, ceiling, true) is { } wider)
+            {
+                Check(wider.BeamWidth == current.BeamWidth + 320, $"Skipped a breadth rung at {current.BeamWidth}.");
+                current = wider;
+            }
+            Check(current.BeamWidth == ceiling, $"{budget}s ended at W{current.BeamWidth}.");
+        }
+        Check(HotSearchCoordinator.EarlyWidths(640) == (640, 640)
+            && HotSearchCoordinator.EarlyWidths(960) == (1200, 1200), "Stage 4 early-width prefix changed.");
+    }
+
+    private static void VerifyTacticalSigAndBucketRetention()
+    {
+        HotCardDef[] cards = new HotCardDef[6];
+        for (ushort i = 0; i < cards.Length; i++)
+        {
+            cards[i] = new HotCardDef
+            {
+                DefId = i,
+                CanonicalDefId = i,
+                Entry = $"TEST_CARD_{i}",
+                Type = MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack,
+                Rarity = MegaCrit.Sts2.Core.Entities.Cards.CardRarity.Common,
+                Target = MegaCrit.Sts2.Core.Entities.Cards.TargetType.AnyEnemy,
+                BaseCost = 1,
+                UpgradedCost = 1,
+                BaseStarCost = 0,
+                BaseKeywords = 0,
+                BaseDamage = 6,
+                UpgradedDamage = 9,
+                BaseBlock = 0,
+                UpgradedBlock = 0,
+                BaseMagic = 0,
+                UpgradedMagic = 0,
+                BaseHits = 1,
+                UpgradedHits = 1,
+                HookMask = HotHookMask.None,
+                CanHealPlayer = false,
+                CanGenerateUnknown = false,
+                SetupWeight = 0,
+                OpStart = 0,
+                OpCount = 0,
+                CalcVarKind = 0,
+                CustomHandlerId = 0,
+                OrderedVarNames = [],
+                BaseVarValues = [],
+                UpgradedVarValues = [],
+                IsAllowedInBlitz = true,
+            };
+        }
+
+        static HotPowerDef MakePowerDef(ushort id, string entry, HotPowerId pid, MegaCrit.Sts2.Core.Entities.Powers.PowerType type) => new()
+        {
+            DefId = id,
+            Entry = entry,
+            PowerId = pid,
+            Type = type,
+            HookMask = HotHookMask.None,
+            CanHealPlayer = false,
+            HasRelevantTurnStartAmount = false,
+            HasRelevantSkipDurationTick = false,
+            SetupWeight = 0,
+            OrderedVarNames = [],
+            DefaultVarValues = [],
+        };
+
+        HotPowerDef[] powers =
+        [
+            MakePowerDef(0, "NONE", HotPowerId.None, MegaCrit.Sts2.Core.Entities.Powers.PowerType.None),
+            MakePowerDef(1, "VULNERABLE_POWER", HotPowerId.VulnerablePower, MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff),
+            MakePowerDef(2, "WEAK_POWER", HotPowerId.WeakPower, MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff),
+            MakePowerDef(3, "STRENGTH_POWER", HotPowerId.StrengthPower, MegaCrit.Sts2.Core.Entities.Powers.PowerType.Buff),
+        ];
+
+        HotRules rules = new()
+        {
+            Cards = cards,
+            Powers = powers,
+            Relics = [],
+            Potions = [],
+            Orbs = [],
+            Enchantments = [],
+            Afflictions = [],
+            Monsters = [],
+            EffectOps = [],
+            MonsterMachines = [],
+            ActiveRelicDefIds = [],
+            ActiveRelics = [],
+            StatefulRelicOrder = [],
+            TrackedRelicOrder = [],
+            RelicHooksByBit = [],
+            RelicDefIdToStateSlot = new Dictionary<ushort, byte>(),
+            StaticRelicHookMask = 0UL,
+            RulesSnapshot = new HotCombatRulesSnapshot(MegaCrit.Sts2.Core.Runs.GameMode.Standard, 0, 0UL, null),
+            MaxHandSize = 10,
+            EncounterGoldForfeited = false,
+            BaseMaxEnergy = 3,
+            BaseHandDraw = 5,
+            EnemySlotNames = ["E0", "E1"],
+            EnemyMonsterEntries = ["M0", "M1"],
+            RootPets = [],
+            RootAllyOwnerSlots = [],
+            CoverageManifest = new HotCoverageManifest
+            {
+                SupportedCardDefs = [true, true, true, true, true, true],
+                SupportedPowerDefs = [true, true, true, true],
+                SupportedRelicDefs = [true],
+                SupportedMonsterDefs = [true, true],
+                IsRootFullySupported = true,
+                UnsupportedReasons = [],
+            },
+            CardDefIdByEntry = new Dictionary<string, ushort>(),
+            PowerDefIdByEntry = new Dictionary<string, ushort>(),
+            RelicDefIdByEntry = new Dictionary<string, ushort>(),
+            MonsterDefIdByEntry = new Dictionary<string, ushort>(),
+            VulnerablePowerDefId = 1,
+            WeakPowerDefId = 2,
+            StrengthPowerDefId = 3,
+        };
+        HotEvalLookup lookup = new(rules);
+        HotSearchPolicy policy = default;
+
+        static CombatHotState MakeTwoEnemyState(int hp0, int hp1, int blk0, int blk1)
+        {
+            CombatHotState s = default;
+            s.RoundNumber = 1;
+            s.PlayerTurnNumber = 1;
+            s.Energy = 2;
+            s.MaxHandSize = 10;
+            s.Player.CurrentHp = 70;
+            s.Player.MaxHp = 80;
+            s.Player.Flags = HotCreatureFlags.Alive;
+            s.EnemyCount = 2;
+            s.RosterCount = 2;
+            s.ActiveEnemyRoster[0] = 0;
+            s.ActiveEnemyRoster[1] = 1;
+            s.Enemies[0].Vital = new HotCreature { CombatId = 10, CurrentHp = hp0, MaxHp = 60, Block = blk0, Flags = HotCreatureFlags.Alive, SlotIdx = 0 };
+            s.Enemies[1].Vital = new HotCreature { CombatId = 11, CurrentHp = hp1, MaxHp = 60, Block = blk1, Flags = HotCreatureFlags.Alive, SlotIdx = 1 };
+            s.Enemies[0].MonsterDefId = 1;
+            s.Enemies[1].MonsterDefId = 1;
+            s.HandCount = 2;
+            s.DrawCount = 2;
+            s.DiscardCount = 2;
+            s.ExhaustCount = 1;
+            s.Cards[0] = new HotCard { CardDefId = 1, CardUid = 101 };
+            s.Cards[1] = new HotCard { CardDefId = 2, CardUid = 102 };
+            s.Cards[2] = new HotCard { CardDefId = 3, CardUid = 103 };
+            s.Cards[3] = new HotCard { CardDefId = 4, CardUid = 104 };
+            s.Cards[4] = new HotCard { CardDefId = 1, CardUid = 105 };
+            s.Cards[5] = new HotCard { CardDefId = 5, CardUid = 106 };
+            s.Cards[6] = new HotCard { CardDefId = 2, CardUid = 107 };
+            return s;
+        }
+
+        // 1. Multi-enemy HP/Block/Debuff distribution must NOT collide when total EnemyHp is equal.
+        CombatHotState hitEnemy0 = MakeTwoEnemyState(40, 50, 0, 0);
+        CombatHotState hitEnemy1 = MakeTwoEnemyState(50, 40, 0, 0);
+        HotFastSummary sum0 = HotEvaluator.ExtractStage1(in hitEnemy0, in policy);
+        HotFastSummary sum1 = HotEvaluator.ExtractStage1(in hitEnemy1, in policy);
+        Check(sum0.EnemyHpSum == sum1.EnemyHpSum && sum0.EnemyHpSum == 90, "Test setup expected equal EnemyHpSum.");
+
+        HotEvaluator.EvaluateState(in hitEnemy0, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures ev0, computeStructSigs: true);
+        HotEvaluator.EvaluateState(in hitEnemy1, null, rules, in policy, in lookup, in sum1, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures ev1, computeStructSigs: true);
+        HotEvaluator.EvaluateState(in hitEnemy0, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evOff, computeStructSigs: false);
+        Check(evOff.EnemyDistSig == 0 && evOff.DeckStructSig == 0, "Disabled computeStructSigs must leave struct signatures zero.");
+        Check(ev0.EnemyDistSig != ev1.EnemyDistSig, "Multi-enemy different HP splits collided in EnemyDistSig.");
+
+        HotSearchNode node0 = new() { EnemyHp = sum0.EnemyHpSum, PlayerHp = sum0.PlayerHp, AliveEnemyCount = 2, EnemyDistSig = ev0.EnemyDistSig, DeckStructSig = ev0.DeckStructSig };
+        HotSearchNode node1 = new() { EnemyHp = sum1.EnemyHpSum, PlayerHp = sum1.PlayerHp, AliveEnemyCount = 2, EnemyDistSig = ev1.EnemyDistSig, DeckStructSig = ev1.DeckStructSig };
+        ulong coarse0 = HotBeamRetention.ComputeTacticalSignature(in node0, false, false, false);
+        ulong coarse1 = HotBeamRetention.ComputeTacticalSignature(in node1, false, false, false);
+        ulong fine0 = HotBeamRetention.ComputeFineTacticalSignature(coarse0, in node0);
+        ulong fine1 = HotBeamRetention.ComputeFineTacticalSignature(coarse1, in node1);
+        Check(coarse0 == coarse1 && fine0 != fine1,
+            "Multi-enemy different HP splits must share coarse umbrella sig while distinguishing fine sig.");
+
+        CombatHotState blkEnemy0 = MakeTwoEnemyState(45, 45, 10, 0);
+        CombatHotState blkEnemy1 = MakeTwoEnemyState(45, 45, 0, 10);
+        HotFastSummary sumB0 = HotEvaluator.ExtractStage1(in blkEnemy0, in policy);
+        HotFastSummary sumB1 = HotEvaluator.ExtractStage1(in blkEnemy1, in policy);
+        HotEvaluator.EvaluateState(in blkEnemy0, null, rules, in policy, in lookup, in sumB0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evB0, computeStructSigs: true);
+        HotEvaluator.EvaluateState(in blkEnemy1, null, rules, in policy, in lookup, in sumB1, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evB1, computeStructSigs: true);
+        Check(evB0.EnemyDistSig != evB1.EnemyDistSig, "Multi-enemy different Block distributions collided in EnemyDistSig.");
+
+        CombatHotState debuffEnemy0 = MakeTwoEnemyState(45, 45, 0, 0);
+        debuffEnemy0.PowerCount = 1;
+        debuffEnemy0.Powers[0] = new HotPower { PowerDefId = 1, OwnerSlot = 3, Amount = 2 };
+        CombatHotState debuffEnemy1 = MakeTwoEnemyState(45, 45, 0, 0);
+        debuffEnemy1.PowerCount = 1;
+        debuffEnemy1.Powers[0] = new HotPower { PowerDefId = 1, OwnerSlot = 4, Amount = 2 };
+        HotFastSummary sumD0 = HotEvaluator.ExtractStage1(in debuffEnemy0, in policy);
+        HotFastSummary sumD1 = HotEvaluator.ExtractStage1(in debuffEnemy1, in policy);
+        HotEvaluator.EvaluateState(in debuffEnemy0, null, rules, in policy, in lookup, in sumD0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evD0, computeStructSigs: true);
+        HotEvaluator.EvaluateState(in debuffEnemy1, null, rules, in policy, in lookup, in sumD1, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evD1, computeStructSigs: true);
+        Check(evD0.EnemyDistSig != evD1.EnemyDistSig, "Multi-enemy different Debuff distributions collided in EnemyDistSig.");
+
+        // 2. DeckStructSig: DiscardPile/Hand permutation invariant, RNG invariant, pile-swap sensitive, and 0-alloc.
+        CombatHotState permDiscard = hitEnemy0;
+        (permDiscard.Cards[4], permDiscard.Cards[5]) = (permDiscard.Cards[5], permDiscard.Cards[4]);
+        (permDiscard.Cards[0], permDiscard.Cards[1]) = (permDiscard.Cards[1], permDiscard.Cards[0]);
+        permDiscard.Rng[0].S0 ^= 0xDEADBEEFCAFEBABEUL;
+        permDiscard.Rng[0].Counter += 17;
+        HotEvaluator.EvaluateState(in permDiscard, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evPerm, computeStructSigs: true);
+        Check(evPerm.EnemyDistSig == ev0.EnemyDistSig && evPerm.DeckStructSig == ev0.DeckStructSig,
+            "DiscardPile/Hand permutation or RNG change mutated EnemyDistSig/DeckStructSig.");
+
+        CombatHotState wishSwap = hitEnemy0;
+        (wishSwap.Cards[1], wishSwap.Cards[2]) = (wishSwap.Cards[2], wishSwap.Cards[1]); // Hand <-> Draw swap
+        HotEvaluator.EvaluateState(in wishSwap, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evWish, computeStructSigs: true);
+        Check(evWish.DeckStructSig != ev0.DeckStructSig, "Swapping cards between Hand and DrawPile collided in DeckStructSig.");
+
+        CombatHotState exhaustSwap = hitEnemy0;
+        (exhaustSwap.Cards[5], exhaustSwap.Cards[6]) = (exhaustSwap.Cards[6], exhaustSwap.Cards[5]); // Discard <-> Exhaust swap
+        HotEvaluator.EvaluateState(in exhaustSwap, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evExh, computeStructSigs: true);
+        Check(evExh.DeckStructSig != ev0.DeckStructSig, "Swapping cards between Discard and Exhaust collided in DeckStructSig.");
+
+        long evalAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        HotEvaluator.EvaluateState(in hitEnemy0, null, rules, in policy, in lookup, in sum0, 0, 1, HotEvalMode.Balanced, out HotEvalFeatures evRepeat, computeStructSigs: true);
+        long evalAllocDelta = GC.GetAllocatedBytesForCurrentThread() - evalAllocBefore;
+        Check(evalAllocDelta == 0 && evRepeat.EnemyDistSig == ev0.EnemyDistSig && evRepeat.DeckStructSig == ev0.DeckStructSig,
+            $"HotEvaluator.EvaluateState allocated {evalAllocDelta} bytes or was non-deterministic.");
+
+        // 3. Baseline fast path (EnableEnhancedSigAndBuckets=false) vs Wave 5 two-level SigCap + Floor+Merit.
+        using HotNodeArena arena = new();
+        using HotBeamRetention retention = new(512);
+        Span<int> allIds = stackalloc int[120];
+        for (int i = 0; i < 60; i++)
+        {
+            int enemyHp = i < 12 ? 90 : (91 + i);
+            uint enemySig = i < 3 ? 0x11111111u : i < 6 ? 0x22222222u : i < 9 ? 0x33333333u : i < 12 ? 0x44444444u : (uint)(0x50000000 + i);
+            uint deckSig = i < 12 ? 0x99999999u : (uint)(0x60000000 + i);
+            HotSearchNode n = new()
+            {
+                Hash = new HotHash128((ulong)(i + 1), 1UL),
+                Score = 1_000_000L - i * 1_000L,
+                PlayerHp = 70,
+                EnemyHp = enemyHp,
+                AliveEnemyCount = 2,
+                ExplicitPotionCount = 0,
+                PotionCount = 0,
+                EnemyDistSig = enemySig,
+                DeckStructSig = deckSig,
+            };
+            allIds[i] = arena.AddNode(in n);
+        }
+        for (int i = 0; i < 30; i++)
+        {
+            HotSearchNode n = new()
+            {
+                Hash = new HotHash128((ulong)(100 + i), 2UL),
+                Score = 200_000L - i * 1_000L,
+                PlayerHp = 70,
+                EnemyHp = 90 + i,
+                AliveEnemyCount = 2,
+                ExplicitPotionCount = 1,
+                PotionCount = 1,
+                PotionMask = 1,
+                EnemyDistSig = 0xBBBBBBBBu,
+                DeckStructSig = (uint)(0x30000000 + i),
+            };
+            allIds[60 + i] = arena.AddNode(in n);
+        }
+        for (int i = 0; i < 30; i++)
+        {
+            HotSearchNode n = new()
+            {
+                Hash = new HotHash128((ulong)(200 + i), 3UL),
+                Score = 100_000L - i * 1_000L,
+                PlayerHp = 70,
+                EnemyHp = 90 + i,
+                AliveEnemyCount = 2,
+                ExplicitPotionCount = 2,
+                PotionCount = 2,
+                PotionMask = 3,
+                EnemyDistSig = 0xCCCCCCCCu,
+                DeckStructSig = (uint)(0x40000000 + i),
+            };
+            allIds[90 + i] = arena.AddNode(in n);
+        }
+
+        Span<int> baseOut = stackalloc int[64];
+        Span<int> shortlistOut = stackalloc int[64];
+        Span<int> finalOut = stackalloc int[64];
+        Span<int> earlyOut = stackalloc int[64];
+
+        retention.EnableEnhancedSigAndBuckets = false;
+        _ = retention.PruneLayer(allIds, arena, 64, baseOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: false);
+        retention.EnableEnhancedSigAndBuckets = true;
+        _ = retention.PruneLayer(allIds, arena, 64, shortlistOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: true);
+        _ = retention.PruneLayer(allIds, arena, 64, finalOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: false);
+        _ = retention.PruneLayer(allIds, arena, 64, earlyOut, in policy, isTurnBoundary: false, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 0, isPreRolloutShortlist: false);
+
+        long pruneAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        retention.EnableEnhancedSigAndBuckets = false;
+        int baseKept = retention.PruneLayer(allIds, arena, 64, baseOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: false);
+        retention.EnableEnhancedSigAndBuckets = true;
+        int shortlistKept = retention.PruneLayer(allIds, arena, 64, shortlistOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: true);
+        int finalKept = retention.PruneLayer(allIds, arena, 64, finalOut, in policy, isTurnBoundary: true, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 2, isPreRolloutShortlist: false);
+        int earlyKept = retention.PruneLayer(allIds, arena, 64, earlyOut, in policy, isTurnBoundary: false, preferPotionBuckets: true, useRolloutScores: false, turnLayer: 0, isPreRolloutShortlist: false);
+        long pruneAllocDelta = GC.GetAllocatedBytesForCurrentThread() - pruneAllocBefore;
+        Check(pruneAllocDelta == 0, $"HotBeamRetention.PruneLayer allocated {pruneAllocDelta} managed bytes.");
+        Check(baseKept == 64 && shortlistKept == 64 && finalKept == 64 && earlyKept == 64,
+            $"Expected 64 survivors, got base={baseKept}, shortlist={shortlistKept}, final={finalKept}, early={earlyKept}.");
+
+        int baseBkt0 = 0, baseCoarse = 0;
+        for (int i = 0; i < baseKept; i++)
+        {
+            ref readonly HotSearchNode n = ref arena.GetRef(baseOut[i]);
+            if (n.ExplicitPotionCount == 0)
+            {
+                baseBkt0++;
+                if (n.EnemyHp == 90) baseCoarse++;
+            }
+        }
+        Check(baseBkt0 == 17 && baseCoarse == 2, $"Baseline fast-path mismatch: bkt0={baseBkt0}, coarse={baseCoarse}.");
+
+        int shortlistCoarse = 0, shortlistFineA = 0, shortlistFineB = 0, shortlistFineC = 0, shortlistFineD = 0;
+        for (int i = 0; i < shortlistKept; i++)
+        {
+            ref readonly HotSearchNode n = ref arena.GetRef(shortlistOut[i]);
+            if (n.ExplicitPotionCount == 0 && n.EnemyHp == 90)
+            {
+                shortlistCoarse++;
+                if (n.EnemyDistSig == 0x11111111u) shortlistFineA++;
+                else if (n.EnemyDistSig == 0x22222222u) shortlistFineB++;
+                else if (n.EnemyDistSig == 0x33333333u) shortlistFineC++;
+                else if (n.EnemyDistSig == 0x44444444u) shortlistFineD++;
+            }
+        }
+        Check(shortlistCoarse == 8 && shortlistFineA == 2 && shortlistFineB == 2 && shortlistFineC == 2 && shortlistFineD == 2,
+            $"Shortlist two-level cap mismatch: coarse={shortlistCoarse}, A={shortlistFineA}, B={shortlistFineB}, C={shortlistFineC}, D={shortlistFineD}.");
+
+        int finalCoarse = 0, finalFineA = 0, finalFineB = 0;
+        int bkt0T3 = 0, bkt1T3 = 0, bkt2T3 = 0;
+        for (int i = 0; i < finalKept; i++)
+        {
+            ref readonly HotSearchNode n = ref arena.GetRef(finalOut[i]);
+            if (n.ExplicitPotionCount == 0)
+            {
+                bkt0T3++;
+                if (n.EnemyHp == 90)
+                {
+                    finalCoarse++;
+                    if (n.EnemyDistSig == 0x11111111u) finalFineA++;
+                    else if (n.EnemyDistSig == 0x22222222u) finalFineB++;
+                }
+            }
+            else if (n.ExplicitPotionCount == 1) bkt1T3++;
+            else bkt2T3++;
+        }
+        Check(finalCoarse == 3 && finalFineA == 2 && finalFineB == 1,
+            $"Final boundary two-level cap mismatch: coarse={finalCoarse}, A={finalFineA}, B={finalFineB}.");
+        Check(bkt0T3 >= 28, $"T3+ Floor+Merit failed to expand dominant bkt0 beyond rigid 26% cap: bkt0={bkt0T3}/64.");
+        Check(bkt1T3 >= 14 && bkt2T3 >= 10, $"T3+ Floor+Merit failed to protect 65% potion floors: bkt1={bkt1T3}, bkt2={bkt2T3}.");
+
+        int bkt0T1 = 0, bkt1T1 = 0, bkt2T1 = 0, midCoarse = 0, midFineA = 0, midFineB = 0, midFineC = 0;
+        for (int i = 0; i < earlyKept; i++)
+        {
+            ref readonly HotSearchNode n = ref arena.GetRef(earlyOut[i]);
+            if (n.ExplicitPotionCount == 0)
+            {
+                bkt0T1++;
+                if (n.EnemyHp == 90)
+                {
+                    midCoarse++;
+                    if (n.EnemyDistSig == 0x11111111u) midFineA++;
+                    else if (n.EnemyDistSig == 0x22222222u) midFineB++;
+                    else if (n.EnemyDistSig == 0x33333333u) midFineC++;
+                }
+            }
+            else if (n.ExplicitPotionCount == 1) bkt1T1++;
+            else bkt2T1++;
+        }
+        Check(midCoarse == 6 && midFineA == 2 && midFineB == 2 && midFineC == 2,
+            $"MidTurn two-level cap mismatch: coarse={midCoarse}, A={midFineA}, B={midFineB}, C={midFineC}.");
+        Check(bkt0T1 == 20 && bkt1T1 > bkt2T1 && bkt2T1 >= 15,
+            $"T1 paid-only merit mismatch: bkt0={bkt0T1}, bkt1={bkt1T1}, bkt2={bkt2T1}.");
+    }
+
+    private static void VerifyStagedRelocation(CombatRootSnapshot root, BattleDamageSnapshot damage, SearchPolicySnapshot snapshot)
+    {
+        HotRootBundle bundle = root.HotRoot;
+        CombatHotState state = bundle.RootState;
+        short[] costs = HotPotionPolicy.BuildRootSlotCosts(root, in state, bundle.Rules);
+        HotSearchPolicy policy = new(root, damage, snapshot, bundle.Rules, in state, costs);
+        HotEvalLookup lookup = new(bundle.Rules);
+        using HotParallelExpander expander = new(4);
+        using HotNodeArena nodes = new();
+        using HotTranspositionTable tt = new();
+        using PackedStateArena source = new();
+        using PackedStateArena destination = new();
+        PackedStateArena main = source, compact = destination;
+        main.Reserve(37).Fill(0x55);
+        main.CommitReserved(37);
+        HotColdSidecar? cold = new(MonsterLogs: [new(0, [1, 2])]);
+        Span<int> parents = stackalloc int[8];
+        for (int i = 0; i < parents.Length; i++)
+        {
+            state.Gold++;
+            int length = HotStatePacker.ComputePackedSize(in state);
+            int written = HotStatePacker.Pack(ref state, ref cold, main.Reserve(length), canonicalize: true);
+            HotStateHandle handle = main.CommitReserved(written);
+            parents[i] = nodes.AddNode(new HotSearchNode { ParentId = -1, StateHandle = handle,
+                Hash = HotHash.ComputeHash(main.GetSpan(handle), cold), Cold = cold, Turn = (byte)state.PlayerTurnNumber });
+        }
+        HotWaveStats stats = default;
+        int peakTt = 0, peakCache = 0, fallback = -1;
+        bool hasFallback = false;
+        HotRouteKey key = default;
+        List<int> step = new(3), turn = new(4), victories = new(3);
+        expander.RunStandPatBatch(parents[..1], nodes, main, bundle.Rules, in policy, in lookup, HotEvalMode.Balanced,
+            turn, victories, ref fallback, ref key, ref hasFallback, ref stats, CancellationToken.None, 0, tt);
+        Check(turn.Count == 1 && tt.ActiveEntryCount == 1 && expander.StandPatCacheCount == 1, "Expected a cached stand-pat.");
+        HotWaveExpansionConfig config = new(false, false, false, 0, 0, 16, 16, endTurnOnly: true);
+        var batch = expander.StageWave(parents[..3], nodes, main, bundle.Rules, in policy, in lookup,
+            costs, in config, HotIncumbentBound.None, ref stats, CancellationToken.None);
+        long full = main.TotalCommittedBytes + batch.Bytes;
+        Check(batch.Nodes == 3 && batch.Bytes > 0 && stats.PeakBatchStagedBytes == batch.Bytes
+            && !HotSearchCoordinator.ExceedsPackedBudget(main, batch.Bytes, full)
+            && HotSearchCoordinator.ExceedsPackedBudget(main, batch.Bytes, full - 1), "Exact staged-byte admission failed.");
+
+        int completed = turn[0];
+        turn.Clear();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        bool moved = HotSearchCoordinator.CompactPackedStates(nodes, ref main, ref compact, tt, expander, ref stats,
+            ref peakTt, ref peakCache, parents[..4], [completed], parents[4..5], parents[5..6], parents[6], parents[7..],
+            skipWithoutReclaim: true);
+        expander.CommitWave(batch, main, tt, true, step, turn, victories, ref fallback, ref key, ref hasFallback, ref stats);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Check(moved && main == destination && source.TotalCommittedBytes == 0 && turn.Count == 3
+            && peakTt == 1 && peakCache == 1 && tt.ActiveEntryCount == 0 && expander.StandPatCacheCount == 0
+            && stats.CompactionBytesReclaimed == 40 && main.TotalCommittedBytes == full - 40
+            && main.TotalCommittedBytes == stats.CompactionLiveBytesCopied + batch.Bytes, "Staged batch lost across arena swap.");
+        foreach (int id in parents)
+            Check(HotHash.ComputeHash(main.GetSpan(nodes.GetRef(id).StateHandle), nodes.GetRef(id).Cold) == nodes.GetRef(id).Hash,
+                "Relocation lost a live parent.");
+        Check(nodes.GetRef(completed).Hash == nodes.GetRef(turn[0]).Hash, "Stand-pat completion changed across relocation.");
+        for (int i = 0; i < turn.Count; i++)
+        {
+            ref readonly HotSearchNode child = ref nodes.GetRef(turn[i]);
+            Check(child.ParentId == parents[i] && child.Cold?.MonsterLogs is { Length: 1 }
+                && HotHash.ComputeHash(main.GetSpan(child.StateHandle), child.Cold) == child.Hash,
+                "Ordered commit changed staged state bytes, sidecar, or parent.");
+        }
+        Check(allocated == 0, $"Staged relocation and ordered commit allocated {allocated} coordinator bytes.");
+        Console.WriteLine($"[PASS] Staged relocation: {batch.Nodes} parents, {batch.Bytes} aligned bytes, {allocated} B coordinator allocation.");
     }
 
     private static CombatHotState BuildPopulated30CardState(ushort uidOffset, bool dirtyPadding)
@@ -595,11 +1917,406 @@ internal static class HotKernelChecks
             $"Unexpected cost after ExpireAfterPlay: {HotCostModifiers.GetLocalEnergyCost(in card, cold)}.");
     }
 
+    private static HotCardDef MakeSyntheticCardDef(
+        ushort defId,
+        string entry,
+        CardType type,
+        TargetType target,
+        sbyte baseCost,
+        short baseDamage = 0,
+        short upgradedDamage = 0,
+        HotCustomCardId cardId = HotCustomCardId.None,
+        HotCardDomain domain = HotCardDomain.None)
+    {
+        return new HotCardDef
+        {
+            DefId = defId,
+            CanonicalDefId = defId,
+            CardId = cardId,
+            CustomCardId = cardId,
+            Domain = domain,
+            Entry = entry,
+            Type = type,
+            Target = target,
+            BaseCost = baseCost,
+            UpgradedCost = baseCost,
+            BaseStarCost = -1,
+            BaseKeywords = 0,
+            BaseDamage = baseDamage,
+            UpgradedDamage = upgradedDamage != 0 ? upgradedDamage : baseDamage,
+            BaseBlock = 0,
+            UpgradedBlock = 0,
+            BaseMagic = 0,
+            UpgradedMagic = 0,
+            BaseHits = 1,
+            UpgradedHits = 1,
+            HookMask = HotHookMask.None,
+            CanHealPlayer = false,
+            CanGenerateUnknown = false,
+            SetupWeight = 0,
+            OpStart = 0,
+            OpCount = 0,
+            CalcVarKind = 0,
+            CustomHandlerId = (ushort)cardId,
+            OrderedVarNames = [],
+            BaseVarValues = [],
+            UpgradedVarValues = [],
+            IsAllowedInBlitz = true,
+        };
+    }
+
+    private static HotPowerDef MakeSyntheticPowerDef(
+        ushort defId,
+        HotPowerId powerId,
+        HotPowerDomain domain,
+        string entry,
+        PowerType type,
+        HotHookMask hookMask)
+    {
+        return new HotPowerDef
+        {
+            DefId = defId,
+            PowerId = powerId,
+            Domain = domain,
+            Entry = entry,
+            Type = type,
+            HookMask = hookMask,
+            CanHealPlayer = false,
+            HasRelevantTurnStartAmount = false,
+            HasRelevantSkipDurationTick = false,
+            SetupWeight = 0,
+            OrderedVarNames = [],
+            DefaultVarValues = [],
+            StackType = PowerStackType.Counter,
+        };
+    }
+
+    private static HotRules BuildSyntheticCombatRules(HotCardDef[] cards, HotPowerDef[] powers, byte maxHandSize = 10)
+    {
+        int maxCardEnum = Enum.GetValues<HotCustomCardId>().Max(static x => (int)x);
+        ushort[] cardDefIdByCardId = new ushort[maxCardEnum + 1];
+        Dictionary<string, ushort> cardByEntry = new(StringComparer.Ordinal);
+        for (int i = 1; i < cards.Length; i++)
+        {
+            HotCardDef c = cards[i];
+            if (c.CardId != HotCustomCardId.None)
+                cardDefIdByCardId[(int)c.CardId] = c.DefId;
+            cardByEntry[c.Entry] = c.DefId;
+        }
+
+        int maxPowerEnum = Enum.GetValues<HotPowerId>().Max(static x => (int)x);
+        ushort[] powerDefIdByPowerId = new ushort[maxPowerEnum + 1];
+        Dictionary<string, ushort> powerByEntry = new(StringComparer.Ordinal);
+        for (int i = 1; i < powers.Length; i++)
+        {
+            HotPowerDef p = powers[i];
+            if (p.PowerId != HotPowerId.None)
+                powerDefIdByPowerId[(int)p.PowerId] = p.DefId;
+            powerByEntry[p.Entry] = p.DefId;
+        }
+
+        byte[][] relicHooksByBit = new byte[64][];
+        for (int b = 0; b < 64; b++)
+            relicHooksByBit[b] = [];
+
+        return new HotRules
+        {
+            Cards = cards,
+            Powers = powers,
+            Relics = [null!],
+            Potions = [null!],
+            Orbs = [null!],
+            Enchantments = [null!],
+            Afflictions = [null!],
+            Monsters = [null!],
+            EffectOps = [],
+            MonsterMachines = [],
+            CardDefIdByCardId = cardDefIdByCardId,
+            PowerDefIdByPowerId = powerDefIdByPowerId,
+            ActiveRelicDefIds = [],
+            ActiveRelics = [],
+            StatefulRelicOrder = [],
+            TrackedRelicOrder = [],
+            RelicHooksByBit = relicHooksByBit,
+            RelicDefIdToStateSlot = new Dictionary<ushort, byte>(),
+            StaticRelicHookMask = 0,
+            RulesSnapshot = new HotCombatRulesSnapshot(GameMode.Standard, 0, 0, null),
+            MaxHandSize = maxHandSize,
+            EncounterGoldForfeited = false,
+            BaseMaxEnergy = 3,
+            BaseHandDraw = 5,
+            EnemySlotNames = ["E0"],
+            EnemyMonsterEntries = ["SYNTHETIC_ENEMY"],
+            RootPets = [],
+            RootAllyOwnerSlots = [],
+            CoverageManifest = new HotCoverageManifest
+            {
+                SupportedCardDefs = new bool[cards.Length],
+                SupportedPowerDefs = new bool[powers.Length],
+                SupportedRelicDefs = [true],
+                SupportedMonsterDefs = [true],
+                IsRootFullySupported = true,
+                UnsupportedReasons = [],
+            },
+            CardDefIdByEntry = cardByEntry,
+            PowerDefIdByEntry = powerByEntry,
+            RelicDefIdByEntry = new Dictionary<string, ushort>(StringComparer.Ordinal),
+            MonsterDefIdByEntry = new Dictionary<string, ushort>(StringComparer.Ordinal),
+        };
+    }
+
+    private static CombatHotState CreateSyntheticPlayerTurnState(int enemyHp, int enemyBlock = 0, byte maxHandSize = 10)
+    {
+        CombatHotState s = default;
+        s.CombatFlags = HotCombatFlags.IsInProgress;
+        s.CurrentSide = HotCombatSide.Player;
+        s.PlayerPhase = (byte)PlayerTurnPhase.Play;
+        s.RoundNumber = 1;
+        s.Energy = 5;
+        s.Counters[(int)HotCounterSlot.BaseMaxEnergy] = 5;
+        s.MaxHandSize = maxHandSize;
+        s.NextCardUid = 100;
+        s.Player = new HotCreature
+        {
+            CurrentHp = 80,
+            MaxHp = 80,
+            Flags = HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster,
+        };
+        s.EnemyCount = 1;
+        s.RosterCount = 1;
+        s.ActiveEnemyRoster[0] = 0;
+        s.Enemies[0] = new HotEnemy
+        {
+            Vital = new HotCreature
+            {
+                CurrentHp = enemyHp,
+                MaxHp = Math.Max(enemyHp, 100),
+                Block = enemyBlock,
+                Flags = HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster,
+            },
+        };
+        return s;
+    }
+
+    private static void VerifyAllForOneFullHandDiscardOrder()
+    {
+        // Card defs:
+        // 1 = ALL_FOR_ONE (2-cost Attack, 10 dmg)
+        // 2 = FILLER_SKILL (1-cost Skill)
+        // 3 = ZERO_ATK (0-cost Attack)
+        // 4 = ZERO_SKILL (0-cost Skill)
+        // 5 = ONE_ATK (1-cost Attack, may be cost-modified to 0)
+        // 6 = ZERO_STATUS (0-cost Status - must be skipped by AllForOne filter)
+        // 7 = X_ATK (CostsX Attack - must be skipped by AllForOne filter)
+        HotCardDef[] cards =
+        [
+            null!,
+            MakeSyntheticCardDef(1, "ALL_FOR_ONE", CardType.Attack, TargetType.AnyEnemy, 2, baseDamage: 10, upgradedDamage: 14, cardId: HotCustomCardId.AllForOne, domain: HotCardDomain.Defect),
+            MakeSyntheticCardDef(2, "FILLER_SKILL", CardType.Skill, TargetType.Self, 1),
+            MakeSyntheticCardDef(3, "ZERO_ATK", CardType.Attack, TargetType.AnyEnemy, 0),
+            MakeSyntheticCardDef(4, "ZERO_SKILL", CardType.Skill, TargetType.Self, 0),
+            MakeSyntheticCardDef(5, "ONE_ATK", CardType.Attack, TargetType.AnyEnemy, 1),
+            MakeSyntheticCardDef(6, "ZERO_STATUS", CardType.Status, TargetType.None, 0),
+            MakeSyntheticCardDef(7, "X_ATK", CardType.Attack, TargetType.AnyEnemy, 0),
+        ];
+        HotRules rules = BuildSyntheticCombatRules(cards, [null!], maxHandSize: 10);
+        HotExecScratch scratch = new();
+
+        // Case A: Hand starts at 10 (AllForOne + 9 fillers). Moving AllForOne to Play leaves 9 in Hand (1 slot free).
+        // Discard: [Z1(11), N1(12), Z2(13), S0(14), X0(15), Z3_mod0(16), N2(17)]
+        // Vanilla AllForOne snapshots [11, 13, 16]:
+        //   11 -> Hand (now 10/10)
+        //   13 -> Hand full -> moved to Discard bottom
+        //   16 -> Hand full -> moved to Discard bottom (after 13)
+        //   AllForOne(1) finishes play -> moved to Discard bottom (after 16)
+        // Expected Discard: [12, 14, 15, 17, 13, 16, 1]
+        CombatHotState BuildCaseA()
+        {
+            CombatHotState st = CreateSyntheticPlayerTurnState(enemyHp: 100, maxHandSize: 10);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 1, CardUid = 1, BaseEnergyCost = 2, BaseStarCost = -1 }, HotPileKind.Hand, st.HandCount);
+            for (ushort u = 2; u <= 10; u++)
+                HotPiles.AddCard(ref st, new HotCard { CardDefId = 2, CardUid = u, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, st.HandCount);
+
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 3, CardUid = 11, BaseEnergyCost = 0, BaseStarCost = -1 }, HotPileKind.Discard, st.DiscardCount);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 5, CardUid = 12, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Discard, st.DiscardCount);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 4, CardUid = 13, BaseEnergyCost = 0, BaseStarCost = -1 }, HotPileKind.Discard, st.DiscardCount);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 6, CardUid = 14, BaseEnergyCost = 0, BaseStarCost = -1 }, HotPileKind.Discard, st.DiscardCount);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 7, CardUid = 15, BaseEnergyCost = 0, BaseStarCost = -1, Flags = HotCardFlags.CostsX }, HotPileKind.Discard, st.DiscardCount);
+            HotCard modZero = new() { CardDefId = 5, CardUid = 16, BaseEnergyCost = 1, BaseStarCost = -1 };
+            HotColdSidecar? tmpCold = null;
+            HotCostModifiers.AddEnergyModifier(ref modZero, ref tmpCold, 0, isAbsolute: true, (int)LocalCostModifierExpiration.EndOfCombat, false);
+            HotPiles.AddCard(ref st, in modZero, HotPileKind.Discard, st.DiscardCount);
+            HotPiles.AddCard(ref st, new HotCard { CardDefId = 5, CardUid = 17, BaseEnergyCost = 2, BaseStarCost = -1 }, HotPileKind.Discard, st.DiscardCount);
+            return st;
+        }
+
+        // Warmup + zero-alloc check
+        CombatHotState warmA = BuildCaseA();
+        HotColdSidecar? warmCold = null;
+        _ = HotCombatEngine.Step(ref warmA, ref warmCold, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+
+        CombatHotState sA = BuildCaseA();
+        HotColdSidecar? coldA = null;
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        HotStepResult resA = HotCombatEngine.Step(ref sA, ref coldA, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+        Check(resA.Executed && !resA.NeedsChoice, "AllForOne Case A did not execute cleanly.");
+        Check(allocAfter - allocBefore == 0, $"AllForOne Case A allocated {allocAfter - allocBefore} bytes (expected 0).");
+        Check(sA.Enemies[0].Vital.CurrentHp == 90, $"AllForOne Case A enemy HP expected 90, got {sA.Enemies[0].Vital.CurrentHp}.");
+        Check(sA.HandCount == 10 && sA.Cards[9].CardUid == 11,
+            $"AllForOne Case A expected HandCount=10 with uid=11 at end, got HandCount={sA.HandCount}, lastUid={(sA.HandCount > 0 ? sA.Cards[sA.HandCount - 1].CardUid : 0)}.");
+
+        ushort[] expectedDiscardA = [12, 14, 15, 17, 13, 16, 1];
+        Check(sA.DiscardCount == expectedDiscardA.Length,
+            $"AllForOne Case A expected DiscardCount={expectedDiscardA.Length}, got {sA.DiscardCount}.");
+        for (int i = 0; i < expectedDiscardA.Length; i++)
+        {
+            ushort gotUid = sA.Cards[sA.DiscardStart + i].CardUid;
+            Check(gotUid == expectedDiscardA[i],
+                $"AllForOne Case A discard[{i}] mismatch: expected uid={expectedDiscardA[i]}, got uid={gotUid}.");
+        }
+
+        // Case B: Hand is already at MaxHandSize even after AllForOne moves to Play (3 cards in hand with MaxHandSize=2).
+        // Discard: [Z1(21), N1(22), N2(23), Z2(24)] -> Expected Discard: [22, 23, 21, 24, 1]
+        HotRules rulesB = BuildSyntheticCombatRules(cards, [null!], maxHandSize: 2);
+        CombatHotState sB = CreateSyntheticPlayerTurnState(enemyHp: 100, maxHandSize: 2);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 1, CardUid = 1, BaseEnergyCost = 2, BaseStarCost = -1 }, HotPileKind.Hand, sB.HandCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 2, CardUid = 2, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, sB.HandCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 2, CardUid = 3, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, sB.HandCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 3, CardUid = 21, BaseEnergyCost = 0, BaseStarCost = -1 }, HotPileKind.Discard, sB.DiscardCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 5, CardUid = 22, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Discard, sB.DiscardCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 5, CardUid = 23, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Discard, sB.DiscardCount);
+        HotPiles.AddCard(ref sB, new HotCard { CardDefId = 4, CardUid = 24, BaseEnergyCost = 0, BaseStarCost = -1 }, HotPileKind.Discard, sB.DiscardCount);
+
+        HotColdSidecar? coldB = null;
+        HotStepResult resB = HotCombatEngine.Step(ref sB, ref coldB, rulesB, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+        Check(resB.Executed && !resB.NeedsChoice, "AllForOne Case B did not execute cleanly.");
+        Check(sB.HandCount == 2 && sB.Cards[0].CardUid == 2 && sB.Cards[1].CardUid == 3,
+            $"AllForOne Case B hand mutated unexpectedly (HandCount={sB.HandCount}).");
+        ushort[] expectedDiscardB = [22, 23, 21, 24, 1];
+        Check(sB.DiscardCount == expectedDiscardB.Length,
+            $"AllForOne Case B expected DiscardCount={expectedDiscardB.Length}, got {sB.DiscardCount}.");
+        for (int i = 0; i < expectedDiscardB.Length; i++)
+        {
+            ushort gotUid = sB.Cards[sB.DiscardStart + i].CardUid;
+            Check(gotUid == expectedDiscardB[i],
+                $"AllForOne Case B discard[{i}] mismatch: expected uid={expectedDiscardB[i]}, got uid={gotUid}.");
+        }
+    }
+
+    private static void VerifyBlightStrikeTotalDamageAndNesting()
+    {
+        HotCardDef[] cards =
+        [
+            null!,
+            MakeSyntheticCardDef(1, "BLIGHT_STRIKE", CardType.Attack, TargetType.AnyEnemy, 1, baseDamage: 8, upgradedDamage: 10, cardId: HotCustomCardId.BlightStrike, domain: HotCardDomain.Necrobinder),
+        ];
+        HotPowerDef[] powers =
+        [
+            null!,
+            MakeSyntheticPowerDef(1, HotPowerId.DoomPower, HotPowerDomain.Necrobinder, "DOOM_POWER", PowerType.Debuff, HotHookMask.BeforeTurnEnd | HotHookMask.AfterTurnEnd),
+            MakeSyntheticPowerDef(2, HotPowerId.ReaperFormPower, HotPowerDomain.Necrobinder, "REAPER_FORM_POWER", PowerType.Buff, HotHookMask.AfterDamageGiven),
+            MakeSyntheticPowerDef(3, HotPowerId.SleightOfFleshPower, HotPowerDomain.Necrobinder, "SLEIGHT_OF_FLESH_POWER", PowerType.Buff, HotHookMask.AfterPowerAmountChanged),
+            MakeSyntheticPowerDef(4, HotPowerId.BufferPower, HotPowerDomain.Core, "BUFFER_POWER", PowerType.Buff, HotHookMask.ModifyDamageCap),
+        ];
+        HotRules rules = BuildSyntheticCombatRules(cards, powers);
+        HotExecScratch scratch = new();
+
+        // Case 1 (#34 exact repro): ReaperForm(1) + SleightOfFlesh(13), enemy HP=302, Block=0, Doom=37.
+        // Play BlightStrike+1 (10 dmg):
+        //   Attack deals 10 (HP 302->292) -> ReaperForm applies +10 Doom (37->47) -> SleightOfFlesh deals 13 (HP 292->279)
+        //   BlightStrike must read TotalDamage=10 (NOT 23) -> applies +10 Doom (47->57) -> SleightOfFlesh deals 13 (HP 279->266).
+        {
+            CombatHotState s = CreateSyntheticPlayerTurnState(enemyHp: 302, enemyBlock: 0);
+            HotColdSidecar? cold = null;
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.ReaperFormPower, 1);
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.SleightOfFleshPower, 13);
+            HotCombatEngine.SetPowerAmount(ref s, rules, 3, rules.GetPowerDefId(HotPowerId.DoomPower), 37);
+            HotPiles.AddCard(ref s, new HotCard { CardDefId = 1, CardUid = 1, UpgradeLevel = 1, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, 0);
+
+            HotStepResult res = HotCombatEngine.Step(ref s, ref cold, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+            int doom = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.DoomPower);
+            Check(res.Executed && !res.NeedsChoice, "BlightStrike Case 1 did not execute cleanly.");
+            Check(HotCombatEngine.t_lastAttackTotalDamage == 10,
+                $"BlightStrike Case 1 expected t_lastAttackTotalDamage=10, got {HotCombatEngine.t_lastAttackTotalDamage}.");
+            Check(doom == 57, $"BlightStrike Case 1 expected Doom=57 (not 70), got {doom}.");
+            Check(s.Enemies[0].Vital.CurrentHp == 266,
+                $"BlightStrike Case 1 expected enemy HP=266, got {s.Enemies[0].Vital.CurrentHp}.");
+        }
+
+        // Case 2a: Partial Block (Block=4, HP=100, BlightStrike+1 = 10 dmg) -> 4 blocked + 6 unblocked = 10 TotalDamage -> Doom=10.
+        {
+            CombatHotState s = CreateSyntheticPlayerTurnState(enemyHp: 100, enemyBlock: 4);
+            HotColdSidecar? cold = null;
+            HotPiles.AddCard(ref s, new HotCard { CardDefId = 1, CardUid = 1, UpgradeLevel = 1, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, 0);
+
+            HotStepResult res = HotCombatEngine.Step(ref s, ref cold, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+            int doom = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.DoomPower);
+            Check(res.Executed && !res.NeedsChoice, "BlightStrike Case 2a failed.");
+            Check(HotCombatEngine.t_lastAttackTotalDamage == 10 && doom == 10 && s.Enemies[0].Vital.Block == 0 && s.Enemies[0].Vital.CurrentHp == 94,
+                $"BlightStrike Case 2a mismatch: total={HotCombatEngine.t_lastAttackTotalDamage}, doom={doom}, blk={s.Enemies[0].Vital.Block}, hp={s.Enemies[0].Vital.CurrentHp}.");
+        }
+
+        // Case 2b: Full Block (Block=15, HP=100, BlightStrike+1 = 10 dmg) -> 10 blocked + 0 unblocked = 10 TotalDamage -> Doom=10.
+        {
+            CombatHotState s = CreateSyntheticPlayerTurnState(enemyHp: 100, enemyBlock: 15);
+            HotColdSidecar? cold = null;
+            HotPiles.AddCard(ref s, new HotCard { CardDefId = 1, CardUid = 1, UpgradeLevel = 1, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, 0);
+
+            HotStepResult res = HotCombatEngine.Step(ref s, ref cold, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+            int doom = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.DoomPower);
+            Check(res.Executed && !res.NeedsChoice, "BlightStrike Case 2b failed.");
+            Check(HotCombatEngine.t_lastAttackTotalDamage == 10 && doom == 10 && s.Enemies[0].Vital.Block == 5 && s.Enemies[0].Vital.CurrentHp == 100,
+                $"BlightStrike Case 2b mismatch: total={HotCombatEngine.t_lastAttackTotalDamage}, doom={doom}, blk={s.Enemies[0].Vital.Block}, hp={s.Enemies[0].Vital.CurrentHp}.");
+        }
+
+        // Case 3: Block=4 + BufferPower=1 (HP=100, BlightStrike+1 = 10 dmg) -> 4 blocked + 0 unblocked (Buffer blocks 6) = 4 TotalDamage -> Doom=4.
+        {
+            CombatHotState s = CreateSyntheticPlayerTurnState(enemyHp: 100, enemyBlock: 4);
+            HotColdSidecar? cold = null;
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 3, 3, HotPowerId.BufferPower, 1);
+            HotPiles.AddCard(ref s, new HotCard { CardDefId = 1, CardUid = 1, UpgradeLevel = 1, BaseEnergyCost = 1, BaseStarCost = -1 }, HotPileKind.Hand, 0);
+
+            HotStepResult res = HotCombatEngine.Step(ref s, ref cold, rules, scratch, new HotAction(HotActionKind.PlayCard, 0, 0));
+            int doom = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.DoomPower);
+            int buffer = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.BufferPower);
+            Check(res.Executed && !res.NeedsChoice, "BlightStrike Case 3 failed.");
+            Check(HotCombatEngine.t_lastAttackTotalDamage == 4 && doom == 4 && buffer == 0 && s.Enemies[0].Vital.Block == 0 && s.Enemies[0].Vital.CurrentHp == 100,
+                $"BlightStrike Case 3 mismatch: total={HotCombatEngine.t_lastAttackTotalDamage}, doom={doom}, buffer={buffer}, blk={s.Enemies[0].Vital.Block}, hp={s.Enemies[0].Vital.CurrentHp}.");
+        }
+
+        // Case 4: Multi-hit attack (2x10 dmg) against Block=6 + ReaperForm(1) + SleightOfFlesh(13) -> nested damage on each hit must not leak.
+        {
+            CombatHotState s = CreateSyntheticPlayerTurnState(enemyHp: 200, enemyBlock: 6);
+            HotColdSidecar? cold = null;
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.ReaperFormPower, 1);
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.SleightOfFleshPower, 13);
+
+            HotCombatEngine.ExecuteDealerSingleTargetAttack(
+                ref s, ref cold, rules, scratch,
+                dealerSlot: 0, cardIdx: -1, cardDefId: 1,
+                targetEnemySlot: 0, baseDamage: 10, hits: 2, powered: true);
+
+            int doom = HotCombatEngine.GetPowerAmountById(in s, rules, 3, HotPowerId.DoomPower);
+            Check(HotCombatEngine.t_lastAttackTotalDamage == 20 && HotCombatEngine.t_lastAttackUnblockedDamage == 14,
+                $"Multi-hit nested attack mismatch: total={HotCombatEngine.t_lastAttackTotalDamage}, unblocked={HotCombatEngine.t_lastAttackUnblockedDamage}.");
+            Check(doom == 20 && s.Enemies[0].Vital.CurrentHp == 160,
+                $"Multi-hit nested attack state mismatch: doom={doom}, hp={s.Enemies[0].Vital.CurrentHp}.");
+        }
+    }
+
     public static int RunParityChecks(string[] args)
     {
         bool runA = true, runB1 = true, runB2 = true, runC = true;
+        int parallelDop = 8;
         for (int i = 0; i < args.Length; i++)
         {
+            if (args[i] == "--dop" && i + 1 < args.Length)
+            {
+                parallelDop = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
+                continue;
+            }
             if (args[i] == "--gate" && i + 1 < args.Length)
             {
                 string gate = args[++i].ToLowerInvariant();
@@ -619,6 +2336,8 @@ internal static class HotKernelChecks
                 runC = gate.Contains('c');
             }
         }
+        parallelDop = Math.Clamp(parallelDop, 1,
+            Math.Min(Environment.ProcessorCount, HotSearchConstants.MaximumSearchMaxDegreeOfParallelism));
 
         string repoRoot = ResolveRepoRoot();
         string outDir = Path.Combine(repoRoot, ".local", "offline-harness", "hot-parity");
@@ -662,8 +2381,8 @@ internal static class HotKernelChecks
             if (runB2)
             {
                 Console.WriteLine();
-                Console.WriteLine("=== Gate B2: HotSearch DOP=1 vs DOP=8 Determinism (dev-00 & dev-01) ===");
-                failures += RunGateB2Determinism(repoRoot, outDir, loop);
+                Console.WriteLine($"=== Gate B2: HotSearch DOP=1 vs DOP={parallelDop} Determinism (dev-00 & dev-01) ===");
+                failures += RunGateB2Determinism(repoRoot, outDir, loop, parallelDop);
             }
 
             if (runC)
@@ -967,8 +2686,14 @@ internal static class HotKernelChecks
         return totalFailures;
     }
 
-    private static int RunGateB2Determinism(string repoRoot, string outDir, MainLoopContext loop)
+    private static int RunGateB2Determinism(string repoRoot, string outDir, MainLoopContext loop, int parallelDop)
     {
+        if (parallelDop <= 1)
+        {
+            Console.WriteLine($"[FAIL] Gate B2 requires effective parallelDop > 1 (got {parallelDop}; pass --dop >= 2 on a multi-core host).");
+            return 1;
+        }
+
         string noveltyDir = Path.Combine(repoRoot, "coverage", "corpora", "novelty");
         string[] labels = ["dev-00-ironclad-elite", "dev-01-silent-elite"];
         int failures = 0;
@@ -1015,41 +2740,156 @@ internal static class HotKernelChecks
                 {
                     Profile = new SolverSearchProfile(60, 30_000, 32, 18, 24, 60_000),
                     FixedBudget = true,
-                    BudgetOverrideMilliseconds = 60_000,
+                    BudgetOverrideMilliseconds = 600_000,
+                    EnableAnytimePortfolio = false,
                 };
 
                 foreach (bool coordinator in new[] { false, true })
                 {
                     string mode = coordinator ? "Coordinator" : "Evaluate";
                     SearchPolicySnapshot p1 = basePolicy with { MaxDegreeOfParallelism = 1 };
-                    SearchPolicySnapshot p8 = basePolicy with { MaxDegreeOfParallelism = 8 };
+                    SearchPolicySnapshot parallelPolicy = basePolicy with { MaxDegreeOfParallelism = parallelDop };
                     SolverResult r1 = coordinator
                         ? HotSearchCoordinator.Solve(root, names, damage, p1, CancellationToken.None, null)
                         : HotSearchCoordinator.SolveSingleBeam(root, names, damage, p1, CancellationToken.None);
-                    SolverResult r8 = coordinator
-                        ? HotSearchCoordinator.Solve(root, names, damage, p8, CancellationToken.None, null)
-                        : HotSearchCoordinator.SolveSingleBeam(root, names, damage, p8, CancellationToken.None);
+                    SolverResult parallel = coordinator
+                        ? HotSearchCoordinator.Solve(root, names, damage, parallelPolicy, CancellationToken.None, null)
+                        : HotSearchCoordinator.SolveSingleBeam(root, names, damage, parallelPolicy, CancellationToken.None);
 
-                    string sig1 = RouteSignature(r1);
-                    string sig8 = RouteSignature(r8);
-                    bool exact = string.Equals(sig1, sig8, StringComparison.Ordinal)
-                        && r1.ProjectedBattleHpLost == r8.ProjectedBattleHpLost
-                        && r1.PotionCount == r8.PotionCount
-                        && r1.BestNode.Score == r8.BestNode.Score;
+                    bool exact = RouteSignature(r1) == RouteSignature(parallel)
+                        && r1.Continuations.SequenceEqual(parallel.Continuations)
+                        && r1.ExactTerminalRouteKey == parallel.ExactTerminalRouteKey
+                        && r1.TotalExpandedNodes == parallel.TotalExpandedNodes
+                        && r1.TotalTransitionCount == parallel.TotalTransitionCount
+                        && r1.TotalChoiceBranchesEvaluated == parallel.TotalChoiceBranchesEvaluated
+                        && r1.StopReason == parallel.StopReason
+                        && r1.ProjectedBattleHpLost == parallel.ProjectedBattleHpLost
+                        && r1.PotionCount == parallel.PotionCount
+                        && r1.BestNode.Score == parallel.BestNode.Score;
                     if (!exact)
                     {
                         Console.WriteLine(
-                            $"[FAIL] Gate B2 {label} ({mode}): DOP=1 vs DOP=8 diverged: " +
-                            $"dop1=(hp={r1.ProjectedBattleHpLost},pot={r1.PotionCount},score={r1.BestNode.Score},acts={r1.BestNode.Actions.Count}) " +
-                            $"dop8=(hp={r8.ProjectedBattleHpLost},pot={r8.PotionCount},score={r8.BestNode.Score},acts={r8.BestNode.Actions.Count})");
+                            $"[FAIL] Gate B2 {label} ({mode}): DOP=1 vs DOP={parallelDop} diverged: " +
+                            $"dop1=(hp={r1.ProjectedBattleHpLost},pot={r1.PotionCount},nodes={r1.TotalExpandedNodes},stop={r1.StopReason}) " +
+                            $"dop{parallelDop}=(hp={parallel.ProjectedBattleHpLost},pot={parallel.PotionCount},nodes={parallel.TotalExpandedNodes},stop={parallel.StopReason})");
                         failures++;
                     }
                     else
                     {
                         Console.WriteLine(
-                            $"[PASS] Gate B2 {label} ({mode}): DOP=1 == DOP=8 exact " +
+                            $"[PASS] Gate B2 {label} ({mode}): DOP=1 == DOP={parallelDop} exact " +
                             $"(hpLost={r1.ProjectedBattleHpLost}, pot={r1.PotionCount}, actions={r1.BestNode.Actions.Count}, score={r1.BestNode.Score:F0})");
                     }
+                }
+
+                if (label == "dev-00-ironclad-elite")
+                    VerifyStagedRelocation(root, damage, basePolicy);
+
+                if (label == "dev-01-silent-elite")
+                {
+                    // Regression test for parent-tail buffer sizing: at W=96, earlyTurnBoundaryWidth (144) > maxMidTurnWidth (120).
+                    // Tight MaxExpandedNodes quotas force wave-0 truncation on a wide turn boundary so tail.Length can exceed 120.
+                    foreach (int tightNodes in new[] { 180, 260, 420 })
+                    {
+                        SearchPolicySnapshot tailPolicy = basePolicy with
+                        {
+                            Profile = new SolverSearchProfile(96, tightNodes, 32, 18, 24, 60_000),
+                            MaxDegreeOfParallelism = parallelDop,
+                        };
+                        _ = HotSearchCoordinator.SolveSingleBeam(root, names, damage, tailPolicy, CancellationToken.None);
+                    }
+
+                    bool sawWidened1 = false;
+                    List<string> referenceMembers = [];
+                    static void CaptureMember(List<string> members, string line)
+                    {
+                        if (line.StartsWith("[HotSearchMember]", StringComparison.Ordinal))
+                            members.Add(line[..line.IndexOf(" peakRssBytes=", StringComparison.Ordinal)]);
+                    }
+                    SearchPolicySnapshot stage4Base = basePolicy with
+                    {
+                        EnableAnytimePortfolio = true,
+                        BudgetOverrideMilliseconds = 600_000,
+                        PortfolioMaxTotalExpandedNodes = 500_000,
+                        MeasurePhasePerformance = true,
+                    };
+                    SearchPolicySnapshot s4p1 = stage4Base with
+                    {
+                        MaxDegreeOfParallelism = 1,
+                        Diagnostics = new SearchDiagnosticsSink(
+                            line => { if (line.Contains("stage=4 ") && line.Contains("width=960 ")) sawWidened1 = true; },
+                            _ => { }),
+                    };
+                    SearchPolicySnapshot s4pN = stage4Base with
+                    {
+                        MaxDegreeOfParallelism = parallelDop,
+                        Diagnostics = new SearchDiagnosticsSink(
+                            line => CaptureMember(referenceMembers, line),
+                            _ => { }),
+                    };
+                    SolverResult r1 = HotSearchCoordinator.Solve(root, names, damage, s4p1, CancellationToken.None, null);
+                    SolverResult parallel = HotSearchCoordinator.Solve(root, names, damage, s4pN, CancellationToken.None, null);
+                    bool sawWidenedParallel = referenceMembers.Any(line => line.Contains("stage=4 ") && line.Contains("width=960 "));
+                    foreach (int seconds in new[] { 15, 30, 60, 180 })
+                    {
+                        List<string> members = [];
+                        SearchPolicySnapshot shorter = s4pN with
+                        {
+                            BudgetOverrideMilliseconds = seconds * 1000,
+                            Diagnostics = new SearchDiagnosticsSink(line => CaptureMember(members, line), _ => { }),
+                        };
+                        SolverResult result = HotSearchCoordinator.Solve(root, names, damage, shorter, CancellationToken.None, null);
+                        Check(members.Count > 0 && members.Count <= referenceMembers.Count, $"Unexpected member count at {seconds}s.");
+                        for (int i = 0; i < members.Count; i++)
+                        {
+                            string actual = members[i];
+                            string expected = referenceMembers[i];
+                            bool memberTimedOut = actual.Contains(" stop=TimeLimit ", StringComparison.Ordinal);
+                            if (i == members.Count - 1 && memberTimedOut)
+                            {
+                                Check(result.StopReason == SearchStopReason.TimeLimit,
+                                    $"{seconds}s last member hit TimeLimit but aggregate stop was {result.StopReason}.");
+                                actual = actual[..actual.IndexOf(" stop=", StringComparison.Ordinal)];
+                                expected = expected[..expected.IndexOf(" stop=", StringComparison.Ordinal)];
+                            }
+                            Check(actual == expected, $"{seconds}s member {i} diverged from the 600s prefix: {actual} / {expected}");
+                        }
+                        Check(result.StopReason == SearchStopReason.TimeLimit || members.Count == referenceMembers.Count,
+                            $"{seconds}s left work before the common W960 fixed-work endpoint.");
+                        Console.WriteLine($"[PASS] {seconds}s / 600s portfolio prefix: {members.Count} members, stop={result.StopReason}.");
+                    }
+
+                    bool exact = r1.EscalationStage == 4
+                        && parallel.EscalationStage == 4
+                        && sawWidened1
+                        && sawWidenedParallel
+                        && r1.StopReason == SearchStopReason.ConfiguredPassesCompleted
+                        && RouteSignature(r1) == RouteSignature(parallel)
+                        && r1.Continuations.SequenceEqual(parallel.Continuations)
+                        && r1.ExactTerminalRouteKey == parallel.ExactTerminalRouteKey
+                        && r1.TotalExpandedNodes == parallel.TotalExpandedNodes
+                        && r1.TotalTransitionCount == parallel.TotalTransitionCount
+                        && r1.TotalChoiceBranchesEvaluated == parallel.TotalChoiceBranchesEvaluated
+                        && r1.StopReason == parallel.StopReason
+                        && r1.ProjectedBattleHpLost == parallel.ProjectedBattleHpLost
+                        && r1.PotionCount == parallel.PotionCount
+                        && r1.BestNode.Score == parallel.BestNode.Score;
+                    if (!exact)
+                    {
+                        Console.WriteLine(
+                            $"[FAIL] Gate B2 {label} (CoordinatorStage4): DOP=1 vs DOP={parallelDop} diverged or missed Stage4/W960: " +
+                            $"dop1=(stage={r1.EscalationStage},w960={sawWidened1},hp={r1.ProjectedBattleHpLost},pot={r1.PotionCount},nodes={r1.TotalExpandedNodes},stop={r1.StopReason}) " +
+                            $"dop{parallelDop}=(stage={parallel.EscalationStage},w960={sawWidenedParallel},hp={parallel.ProjectedBattleHpLost},pot={parallel.PotionCount},nodes={parallel.TotalExpandedNodes},stop={parallel.StopReason})");
+                        failures++;
+                    }
+                    else
+                    {
+                        Console.WriteLine(
+                            $"[PASS] Gate B2 {label} (CoordinatorStage4): DOP=1 == DOP={parallelDop} exact " +
+                            $"(stage=4, w960=True, hpLost={r1.ProjectedBattleHpLost}, pot={r1.PotionCount}, nodes={r1.TotalExpandedNodes}, stop={r1.StopReason})");
+                    }
+
+                    failures += VerifySuffixLnsGate(label, root, names, damage, basePolicy, parallelDop);
                 }
             }
             catch (Exception ex)
@@ -1068,9 +2908,282 @@ internal static class HotKernelChecks
         return failures;
     }
 
+    private static int VerifySuffixLnsGate(
+        string label,
+        CombatRootSnapshot root,
+        SolverDisplayNames names,
+        BattleDamageSnapshot damage,
+        SearchPolicySnapshot basePolicy,
+        int parallelDop)
+    {
+        int failures = 0;
+
+        // 1. Economic baseline parity with non-zero prior BattleDamageSnapshot + DOP=1 == DOP=N suffix pass
+        BattleDamageSnapshot priorDamage = new(
+            HpLostSoFar: damage.HpLostSoFar + 7,
+            SoldHpCommitted: damage.SoldHpCommitted,
+            PotionsUsedSoFar: damage.PotionsUsedSoFar + 1,
+            PotionIdsUsedSoFar: damage.PotionIdsUsedSoFar.Concat(["BLOCK_POTION"]).ToArray(),
+            HpRecoveredOrGainedSoFar: damage.HpRecoveredOrGainedSoFar + 2);
+
+        SearchPolicySnapshot singleP1 = basePolicy with { MaxDegreeOfParallelism = 1 };
+        SearchPolicySnapshot singlePN = basePolicy with { MaxDegreeOfParallelism = parallelDop };
+
+        _ = HotSearchCoordinator.SolveSingleBeamWithTrace(root, names, priorDamage, singleP1, out HotStepTrace baseTrace, out _);
+
+        HotRootBundle rootBundle = root.HotRoot;
+        CombatHotState rootState = rootBundle.RootState;
+        short[] rootCosts = HotPotionPolicy.BuildRootSlotCosts(root, in rootState, rootBundle.Rules, singleP1.PotionStrategy.Thresholds);
+        HotSearchPolicy hotPolicy = new(root, priorDamage, singleP1, rootBundle.Rules, in rootState, rootCosts);
+        HotEvalLookup evalLookup = new(rootBundle.Rules);
+
+        Span<int> boundaries = stackalloc int[HotSuffixLns.MaxExtractedBoundaries];
+        int boundaryCount = HotSuffixLns.CollectCleanTurnBoundaryStepCounts(rootBundle, in hotPolicy, rootCosts, in baseTrace, boundaries);
+        if (boundaryCount < 1)
+        {
+            Console.WriteLine($"[FAIL] Gate B2 {label} (SuffixLNS): expected >= 1 clean turn boundary from multi-turn trace, got {boundaryCount}.");
+            return 1;
+        }
+
+        // Verify mid-turn truncation is safely rejected (never re-roots mid-turn)
+        int midTurnLen = boundaries[0] - 1;
+        if (midTurnLen > 0)
+        {
+            HotStepTrace midOnly = new(baseTrace.Actions[..midTurnLen], baseTrace.Choices[..midTurnLen], firstTurnBoundaryStepCount: 0);
+            Span<int> midBounds = stackalloc int[4];
+            int midBoundCount = HotSuffixLns.CollectCleanTurnBoundaryStepCounts(rootBundle, in hotPolicy, rootCosts, in midOnly, midBounds);
+            bool midAccepted = HotSuffixLns.TryReplayPrefixCheckpoint(rootBundle, in hotPolicy, rootCosts, in baseTrace, midTurnLen, 1, out _);
+            if (midBoundCount != 0 || midAccepted)
+            {
+                Console.WriteLine($"[FAIL] Gate B2 {label} (SuffixLNS MidTurnSafety): mid-turn prefix was not rejected (bounds={midBoundCount}, accepted={midAccepted}).");
+                failures++;
+            }
+        }
+
+        bool ok1 = HotSearchCoordinator.TrySolveSuffixFromPrefixForTest(
+            root, names, priorDamage, singleP1, in baseTrace, boundaries[0], allowAdditionalPaidPotions: true,
+            out HotSuffixCheckpointSeed seed1, out HotRouteKey suffixKey1, out HotRouteKey verifiedKey1,
+            out HotStepTrace joined1, out SolverResult? mat1);
+        bool okN = HotSearchCoordinator.TrySolveSuffixFromPrefixForTest(
+            root, names, priorDamage, singlePN, in baseTrace, boundaries[0], allowAdditionalPaidPotions: true,
+            out HotSuffixCheckpointSeed seedN, out HotRouteKey suffixKeyN, out HotRouteKey verifiedKeyN,
+            out HotStepTrace joinedN, out SolverResult? matN);
+
+        bool economicParity = ok1 && okN
+            && mat1 != null && matN != null
+            && seed1.StateHash == seedN.StateHash
+            && seed1.CheckpointTurn == root.StartTurnNumber + 1
+            && seed1.ActionsThisTurn == 0
+            && seed1.ActionCount == boundaries[0]
+            && verifiedKey1.NetPersistentHpDeltaCenti == suffixKey1.NetPersistentHpDeltaCenti
+            && verifiedKey1.NetPotionOpportunityCostCenti == suffixKey1.NetPotionOpportunityCostCenti
+            && verifiedKey1.ProjectedBattleHpLost == suffixKey1.ProjectedBattleHpLost
+            && verifiedKey1.ProjectedBattlePotionCount == suffixKey1.ProjectedBattlePotionCount
+            && verifiedKey1.PotionMask == suffixKey1.PotionMask
+            && mat1.BattleHpLostSoFar == priorDamage.HpLostSoFar
+            && mat1.BattlePotionsUsedSoFar == priorDamage.PotionsUsedSoFar
+            && mat1.StartTurnNumber == root.StartTurnNumber
+            && mat1.ProjectedBattleHpLost == verifiedKey1.ProjectedBattleHpLost
+            && verifiedKey1 == verifiedKeyN
+            && joined1.Length == joinedN.Length
+            && RouteSignature(mat1) == RouteSignature(matN)
+            && mat1.Continuations.SequenceEqual(matN.Continuations)
+            && mat1.ExactTerminalRouteKey == matN.ExactTerminalRouteKey;
+        if (!economicParity)
+        {
+            Console.WriteLine(
+                $"[FAIL] Gate B2 {label} (SuffixLNS EconomicParity): ok=({ok1},{okN}), cpTurn={seed1.CheckpointTurn}, " +
+                $"vKey1=({verifiedKey1.NetPersistentHpDeltaCenti},{verifiedKey1.NetPotionOpportunityCostCenti},{verifiedKey1.ProjectedBattleHpLost}), " +
+                $"sKey1=({suffixKey1.NetPersistentHpDeltaCenti},{suffixKey1.NetPotionOpportunityCostCenti},{suffixKey1.ProjectedBattleHpLost})");
+            failures++;
+        }
+        else
+        {
+            Console.WriteLine(
+                $"[PASS] Gate B2 {label} (SuffixLNS EconomicParity+DOP): exact T0 economic baseline & DOP=1==DOP={parallelDop} " +
+                $"(cpTurn={seed1.CheckpointTurn}, priorHp={priorDamage.HpLostSoFar}, projHp={mat1!.ProjectedBattleHpLost}, potMask=0x{verifiedKey1.PotionMask:X})");
+        }
+
+        // 2. Full T0 replay verification negative gates (tampered economic key + illegal action rejection)
+        if (ok1 && !joined1.IsEmpty)
+        {
+            HotRouteKey tamperedKey = suffixKey1 with { NetPersistentHpDeltaCenti = suffixKey1.NetPersistentHpDeltaCenti + 500 };
+            bool acceptedTampered = HotSuffixLns.TryVerifyJoinedRouteFromRoot(
+                rootBundle, in hotPolicy, in evalLookup, rootCosts, in joined1, HotEvalMode.Balanced, in tamperedKey, out _);
+
+            HotAction[] illegalActions = (HotAction[])joined1.Actions.Clone();
+            illegalActions[^1] = new HotAction(HotActionKind.PlayCard, 120, -1);
+            HotStepTrace illegalTrace = new(illegalActions, joined1.Choices, joined1.FirstTurnBoundaryStepCount);
+            bool acceptedIllegal = HotSuffixLns.TryVerifyJoinedRouteFromRoot(
+                rootBundle, in hotPolicy, in evalLookup, rootCosts, in illegalTrace, HotEvalMode.Balanced, in suffixKey1, out _);
+
+            if (acceptedTampered || acceptedIllegal)
+            {
+                Console.WriteLine(
+                    $"[FAIL] Gate B2 {label} (SuffixLNS VerifyGate): failed to reject tampered/illegal route " +
+                    $"(tampered={acceptedTampered}, illegal={acceptedIllegal}).");
+                failures++;
+            }
+            else
+            {
+                Console.WriteLine($"[PASS] Gate B2 {label} (SuffixLNS VerifyGate): rejected tampered economic key & illegal action trace");
+            }
+        }
+
+        // 3. End-to-end Coordinator Stage 4 (Suffix LNS active, node-capped) DOP=1 == DOP=N exact parity
+        bool sawSuffix1 = false;
+        bool sawSuffixN = false;
+        SearchPolicySnapshot lnsBase = basePolicy with
+        {
+            EnableAnytimePortfolio = true,
+            BudgetOverrideMilliseconds = 600_000,
+            PortfolioMaxTotalExpandedNodes = 450_000,
+            MeasurePhasePerformance = true,
+        };
+        SearchPolicySnapshot lnsP1 = lnsBase with
+        {
+            MaxDegreeOfParallelism = 1,
+            Diagnostics = new SearchDiagnosticsSink(
+                line => { if (line.Contains("[HotSearchSuffixLns]")) sawSuffix1 = true; },
+                _ => { }),
+        };
+        SearchPolicySnapshot lnsPN = lnsBase with
+        {
+            MaxDegreeOfParallelism = parallelDop,
+            Diagnostics = new SearchDiagnosticsSink(
+                line => { if (line.Contains("[HotSearchSuffixLns]")) sawSuffixN = true; },
+                _ => { }),
+        };
+
+        SolverResult c1 = HotSearchCoordinator.Solve(root, names, damage, lnsP1, CancellationToken.None, null);
+        SolverResult cN = HotSearchCoordinator.Solve(root, names, damage, lnsPN, CancellationToken.None, null);
+        bool coordExact = sawSuffix1 && sawSuffixN
+            && RouteSignature(c1) == RouteSignature(cN)
+            && c1.Continuations.SequenceEqual(cN.Continuations)
+            && c1.ExactTerminalRouteKey == cN.ExactTerminalRouteKey
+            && c1.TotalExpandedNodes == cN.TotalExpandedNodes
+            && c1.TotalTransitionCount == cN.TotalTransitionCount
+            && c1.TotalChoiceBranchesEvaluated == cN.TotalChoiceBranchesEvaluated
+            && c1.StopReason == cN.StopReason
+            && c1.ProjectedBattleHpLost == cN.ProjectedBattleHpLost
+            && c1.PotionCount == cN.PotionCount
+            && c1.BestNode.Score == cN.BestNode.Score;
+        if (!coordExact)
+        {
+            Console.WriteLine(
+                $"[FAIL] Gate B2 {label} (CoordinatorSuffixLNS): DOP=1 vs DOP={parallelDop} diverged or missed Suffix LNS: " +
+                $"dop1=(lns={sawSuffix1},hp={c1.ProjectedBattleHpLost},pot={c1.PotionCount},nodes={c1.TotalExpandedNodes},stop={c1.StopReason}) " +
+                $"dop{parallelDop}=(lns={sawSuffixN},hp={cN.ProjectedBattleHpLost},pot={cN.PotionCount},nodes={cN.TotalExpandedNodes},stop={cN.StopReason})");
+            failures++;
+        }
+        else
+        {
+            Console.WriteLine(
+                $"[PASS] Gate B2 {label} (CoordinatorSuffixLNS): DOP=1 == DOP={parallelDop} exact with Suffix LNS active " +
+                $"(hpLost={c1.ProjectedBattleHpLost}, pot={c1.PotionCount}, nodes={c1.TotalExpandedNodes}, stop={c1.StopReason})");
+        }
+
+        // 4. End-to-end live progress zero-interference exact parity + millisecond AdoptRoute takeover
+        List<SolverProgress> observedProgress = [];
+        SolverResult cWithProgress = HotSearchCoordinator.Solve(
+            root, names, damage, lnsP1, CancellationToken.None, p => observedProgress.Add(p));
+        HashSet<SearchPhaseKind> seenPhases = observedProgress
+            .Select(p => p.PhaseKind)
+            .Where(k => k != SearchPhaseKind.None)
+            .ToHashSet();
+        bool sawPreview = observedProgress.Any(p => p.SpeculativeRoutePreview is { Turns.Count: > 0 });
+        bool sawSeed = observedProgress.Any(p => p.RouteAdoptionSeed != null);
+        bool sawCurrentTurn = observedProgress.Any(p => p.CurrentTurnPreview != null);
+        bool sawFocusTurn = observedProgress.Any(p => p.PhaseKind == SearchPhaseKind.RefiningEndgame && p.PhaseFocusTurn > 0);
+        bool sawWonPreview = !c1.Snapshot.AllEnemiesDead || c1.Snapshot.PlayerDead
+            || observedProgress.Any(p => p.SpeculativeRoutePreview is { Won: true, CombatEndedTurn: not null });
+        bool progressExactParity = RouteSignature(c1) == RouteSignature(cWithProgress)
+            && c1.Continuations.SequenceEqual(cWithProgress.Continuations)
+            && c1.ExactTerminalRouteKey == cWithProgress.ExactTerminalRouteKey
+            && c1.TotalExpandedNodes == cWithProgress.TotalExpandedNodes
+            && c1.TotalTransitionCount == cWithProgress.TotalTransitionCount
+            && c1.TotalChoiceBranchesEvaluated == cWithProgress.TotalChoiceBranchesEvaluated
+            && c1.StopReason == cWithProgress.StopReason
+            && c1.ProjectedBattleHpLost == cWithProgress.ProjectedBattleHpLost
+            && c1.PotionCount == cWithProgress.PotionCount
+            && c1.BestNode.Score == cWithProgress.BestNode.Score
+            && cWithProgress.ResultScope == SolverResultScope.SearchCompletion
+            && sawPreview && sawSeed && sawCurrentTurn && sawWonPreview
+            && seenPhases.Count >= 2 && sawFocusTurn;
+        if (!progressExactParity)
+        {
+            Console.WriteLine(
+                $"[FAIL] Gate B2 {label} (LiveProgressParity): exact={RouteSignature(c1) == RouteSignature(cWithProgress)} " +
+                $"nodes=({c1.TotalExpandedNodes},{cWithProgress.TotalExpandedNodes}) stop=({c1.StopReason},{cWithProgress.StopReason}) " +
+                $"preview={sawPreview} seed={sawSeed} curTurn={sawCurrentTurn} wonPreview={sawWonPreview} " +
+                $"phases=[{string.Join(",", seenPhases)}] focusTurn={sawFocusTurn} count={observedProgress.Count}");
+            failures++;
+        }
+        else
+        {
+            Console.WriteLine(
+                $"[PASS] Gate B2 {label} (LiveProgressParity): progressCallback exact field-for-field parity " +
+                $"(events={observedProgress.Count}, phases=[{string.Join(",", seenPhases)}], focusTurn={sawFocusTurn})");
+        }
+
+        SearchInteractionState adoptInteraction = new();
+        adoptInteraction.ResetForSearch();
+        SearchPolicySnapshot adoptPolicy = lnsP1 with
+        {
+            Interaction = adoptInteraction,
+            PortfolioMaxTotalExpandedNodes = 1_500_000,
+        };
+        SolverRouteAdoptionSeed? adoptedSeed = null;
+        long adoptRequestedMs = -1;
+        Stopwatch adoptSw = Stopwatch.StartNew();
+        SolverResult adoptedResult = HotSearchCoordinator.Solve(
+            root, names, damage, adoptPolicy, CancellationToken.None, p =>
+            {
+                if (adoptedSeed == null && p.RouteAdoptionSeed is { } seed)
+                {
+                    adoptedSeed = seed;
+                    adoptRequestedMs = adoptSw.ElapsedMilliseconds;
+                    adoptInteraction.RequestAdoptRoute(seed);
+                }
+            });
+        adoptSw.Stop();
+        long takeoverLatencyMs = adoptRequestedMs >= 0 ? adoptSw.ElapsedMilliseconds - adoptRequestedMs : long.MaxValue;
+        bool adoptOk = adoptedSeed != null
+            && adoptedResult.ResultScope == SolverResultScope.RouteAdoption
+            && !adoptedResult.IsPreliminary
+            && adoptedResult.BestNode.Actions.Count == adoptedSeed.Actions.Count
+            && takeoverLatencyMs <= 500
+            && adoptedResult.TotalExpandedNodes <= c1.TotalExpandedNodes
+            && !SearchProgressGuards.ShouldStoreInRouteCache(
+                adoptedResult.ResultScope == SolverResultScope.SearchCompletion,
+                stopRequested: false,
+                isPreliminary: adoptedResult.IsPreliminary)
+            && !SearchProgressGuards.ShouldObserveForBetterWorldline(
+                showcaseMode: false,
+                completedCSharpSearch: true,
+                playerInputObserved: false,
+                isSearchCompletion: adoptedResult.ResultScope == SolverResultScope.SearchCompletion,
+                isPreliminary: adoptedResult.IsPreliminary);
+        if (!adoptOk)
+        {
+            Console.WriteLine(
+                $"[FAIL] Gate B2 {label} (AdoptRouteTakeover): seed={adoptedSeed != null} scope={adoptedResult.ResultScope} " +
+                $"actions={adoptedResult.BestNode.Actions.Count}/{adoptedSeed?.Actions.Count ?? -1} " +
+                $"latencyMs={takeoverLatencyMs} nodes={adoptedResult.TotalExpandedNodes}/{c1.TotalExpandedNodes}");
+            failures++;
+        }
+        else
+        {
+            Console.WriteLine(
+                $"[PASS] Gate B2 {label} (AdoptRouteTakeover): scope={adoptedResult.ResultScope} " +
+                $"takeoverLatency={takeoverLatencyMs} ms, nodes={adoptedResult.TotalExpandedNodes}/{c1.TotalExpandedNodes}");
+        }
+
+        return failures;
+    }
+
     private static string RouteSignature(SolverResult r)
-        => string.Join(";", r.BestNode.Actions.Select(a =>
-            $"{a.Turn}:{a.Kind}:{a.CardId}:{a.PotionId}:{a.TargetCombatId}:{a.CardOccurrence}:{a.Choice?.Cards.Count ?? 0}"));
+        => JsonSerializer.Serialize(new { r.BestNode.Actions, r.TurnSetupChoices });
 
     private static int RunGateC(MainLoopContext loop)
     {

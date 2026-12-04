@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using CombatSolver.HotKernel;
+using CombatSolver.HotSearch;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Models;
 
@@ -55,6 +57,25 @@ internal enum SearchBoundaryReason
     TurnLimit,
     NodeLimit,
     TimeLimit,
+}
+
+internal enum SearchStopReason
+{
+    None,
+    PlayerTarget,
+    CertifiedCompletion,
+    TimeLimit,
+    NodeLimit,
+    PerTurnNodeLimit,
+    ActionLimit,
+    TurnLimit,
+    BossStagnation,
+    ProgressStall,
+    PostVictoryTurnLimit,
+    CapacityLimit,
+    PrunedFrontierExhausted,
+    ConfiguredPassesCompleted,
+    PracticalCompletion,
 }
 
 internal enum SolverResultScope
@@ -217,6 +238,8 @@ internal sealed record SolverSnapshot(
 {
     public int DeathSavePotionHpRestored { get; init; }
     public int DeathSaveHpRestored => DeathSaveRelicHpRestored + DeathSavePotionHpRestored;
+    public int NormalRecoveredPlayerHp => RecoveredPlayerHp - DeathSaveHpRestored;
+    public int PotionInventoryCreditHp { get; init; }
     public int DeathSaveUseCount { get; init; }
     public int ProjectedDeathSaveUseCount { get; init; }
     public int? UnrecoveredGold { get; init; }
@@ -239,6 +262,16 @@ internal sealed class SolverResult
 {
     public SolverInterimResult? ComparisonQuality { get; internal set; }
     public string? ComparisonRootState { get; internal set; }
+    /// <summary>Exact terminal quality for <see cref="ComparisonRootState"/> under the original search policy.</summary>
+    public HotRouteKey? ExactTerminalRouteKey { get; init; }
+    /// <summary>The search request's stop reason, independent of the selected route's boundary.</summary>
+    [JsonInclude]
+    public SearchStopReason StopReason { get; internal set; }
+    /// <summary>Every admissible route was proven to end in player defeat.</summary>
+    [JsonInclude]
+    public bool IsDefeatProven { get; internal set; }
+    [JsonInclude]
+    public int ActionLimitTruncations { get; internal set; }
     public bool WasRestoredFromCache { get; internal set; }
     public SolverResultScope ResultScope { get; internal set; } = SolverResultScope.SearchCompletion;
     public bool SingleSessionSearch { get; internal set; }
@@ -256,7 +289,19 @@ internal sealed class SolverResult
     {
         SolverResult copy = (SolverResult)MemberwiseClone();
         copy.IsPreliminary = true;
+        copy.StopReason = SearchStopReason.None;
+        copy.IsDefeatProven = false;
         copy.EscalationStage = escalationStage;
+        return copy;
+    }
+
+    internal SolverResult CloneForAdoption(SolverResultScope scope)
+    {
+        SolverResult copy = (SolverResult)MemberwiseClone();
+        copy.ResultScope = scope;
+        copy.IsPreliminary = false;
+        copy.IsDefeatProven = false;
+        copy.StopReason = SearchStopReason.None;
         return copy;
     }
 
