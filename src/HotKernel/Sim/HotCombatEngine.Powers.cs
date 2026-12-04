@@ -3677,9 +3677,12 @@ internal static partial class HotCombatEngine
                         {
                             if (HotPotions.TakeRandomDistinct(elig[..eligCount], 1, ref s.Rng[(int)HotRngStream.CombatCardGeneration], picked) > 0)
                             {
-                                int addedIdx = AddGeneratedFixedCard(ref s, ref cold, rules, scratch, picked[0], HotPileKind.Hand, dstOffset: -1, upgraded: false, createdByPlayer: true);
-                                if (addedIdx >= 0)
-                                    ApplyCardKeywordOutsideUpgrade(ref s.Cards[addedIdx], HotCardKeywordMask.Ethereal);
+                                // Watcher fork：原版先 CardCmd.ApplyKeyword(Ethereal) 再 AddGeneratedCardsToCombat（AfterCardGenerated 在后面）。
+                                // 上游是先加进战斗再加虚无；原版没有在 AfterCardGenerated 里改关键词的监听者，所以一样，
+                                // 但观者的操控现实（MasterReality）会在那里升级：天人形态升级去掉虚无，顺序反了虚无就留下了（差分 seed 25 抓到）。
+                                HotCard voidCard = CreateFreshCard(ref s, rules.Cards[picked[0]], upgraded: false);
+                                ApplyCardKeywordOutsideUpgrade(ref voidCard, HotCardKeywordMask.Ethereal);
+                                AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in voidCard, HotPileKind.Hand, dstOffset: -1, createdByPlayer: true);
                             }
                         }
                     }

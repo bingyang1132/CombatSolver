@@ -186,7 +186,8 @@ internal static class HotWatcherImport
         text.Append("/deva:");
         for (int i = 0; i < w.DevaInstanceCount; i++)
             text.Append(w.DevaInstances[i]).Append(',');
-        AppendDeckStamp(text, in w);
+        if (HasLessonLearnedCard(in s, rules))
+            AppendDeckStamp(text, in w);
     }
 
     /// <summary>勤学精进的牌组名单。非观者角色的局只有导入过名单（战斗里有勤学精进）才写。</summary>
@@ -195,10 +196,29 @@ internal static class HotWatcherImport
         if (string.Equals(rules.CharacterEntry, WatcherAdmission.WatcherCharacterEntry, StringComparison.Ordinal))
             return;
         ref readonly HotWatcherState w = ref s.Watcher;
-        if (w.DeckUpgradableCount == 0 && w.DeckEndlessCount == 0)
+        if ((w.DeckUpgradableCount == 0 && w.DeckEndlessCount == 0) || !HasLessonLearnedCard(in s, rules))
             return;
         text.Append(";watcher=");
         AppendDeckStamp(text, in w);
+    }
+
+    /// <summary>
+    /// 战斗里（任何牌堆）还有没有勤学精进。导入只在有勤学精进时读牌组名单；勤学精进被变化（ENTROPY 之类）掉以后，
+    /// 真实那边读出来是 0，内核这边还留着原来的名单（这时名单已经没人用）。所以戳记只在还有勤学精进时写名单，两边才比得上
+    /// （第五轮差分 seed 25 抓到：deckUpgradable 21 对 0）。
+    /// </summary>
+    private static bool HasLessonLearnedCard(in CombatHotState s, HotRules rules)
+    {
+        ushort defId = rules.GetCardDefId(HotCustomCardId.WatcherLessonLearned);
+        if (defId == 0)
+            return false;
+        int total = s.TotalCardCount;
+        for (int i = 0; i < total; i++)
+        {
+            if (s.Cards[i].CardDefId == defId)
+                return true;
+        }
+        return false;
     }
 
     private static void AppendDeckStamp(StringBuilder text, in HotWatcherState w)
