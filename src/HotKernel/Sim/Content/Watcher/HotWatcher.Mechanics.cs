@@ -581,6 +581,7 @@ internal static partial class HotWatcher
             }
         }
 
+        Span<ushort> uids = stackalloc ushort[HotWatcherState.MaxDeferredRetain];
         for (int k = 0; k < n; k++)
         {
             if (HotCombatEngine.IsOverOrEnding(in s) || scratch.NeedsChoice)
@@ -599,7 +600,6 @@ internal static partial class HotWatcher
                 int count = w.DeferredRetainCount;
                 if (count == 0)
                     continue;
-                Span<ushort> uids = stackalloc ushort[HotWatcherState.MaxDeferredRetain];
                 for (int i = 0; i < count; i++)
                     uids[i] = w.DeferredRetainUids[i];
                 w.DeferredRetainCount = 0;
