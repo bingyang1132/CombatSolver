@@ -30,7 +30,8 @@
     <RitsuLibDir Condition="'$(RitsuLibDir)' == ''">$(SteamRoot)/steamapps/workshop/content/2868840/3747602295/compat/0.114.0</RitsuLibDir>
     <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.114.0</RitsuLibReferenceTarget>
     <RitsuLibReferencesProps>$(RitsuWorkshopRoot)/RitsuLib.References.props</RitsuLibReferencesProps>
-    <ModOutputDir>$(Sts2Dir)/mods/CombatSolver</ModOutputDir>
+    <!-- Watcher fork：mod id 是 CombatSolverWatcher，好让玩家在模组列表里单独关掉原版；程序集名仍是 CombatSolver。 -->
+    <ModOutputDir>$(Sts2Dir)/mods/CombatSolverWatcher</ModOutputDir>
     <CopyModOnBuild Condition="'$(CopyModOnBuild)' == ''">true</CopyModOnBuild>
     <NoWarn>$(NoWarn);CS0436</NoWarn>
     <DefaultItemExcludes>$(DefaultItemExcludes);rust/**</DefaultItemExcludes>
@@ -74,8 +75,8 @@
 
   <Target Name="CopyMod" AfterTargets="Build" Condition="'$(CopyModOnBuild)' == 'true'">
     <MakeDir Directories="$(ModOutputDir)" />
-    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModOutputDir)" />
-    <Copy SourceFiles="$(MSBuildProjectDirectory)/CombatSolver.json" DestinationFolder="$(ModOutputDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(ModOutputDir)/CombatSolverWatcher.dll" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/CombatSolver.json" DestinationFiles="$(ModOutputDir)/CombatSolverWatcher.json" />
   </Target>
 
   <Import Project="./tools/build/RustCombatKernel.targets" />

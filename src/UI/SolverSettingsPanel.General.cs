@@ -294,8 +294,8 @@ internal sealed partial class SolverSettingsPanel
         if (WatcherForkPolicy.UpstreamReportingDisabled)
         {
             statistics.Disabled = true;
-            AddBasicRow(statisticsGrid, SolverText.Get("向作者发送在线状态（观者临时版已停用）"), statistics,
-                SolverText.Get("观者临时版不向原作者发送在线状态、跑局统计或问题包。"));
+            AddBasicRow(statisticsGrid, SolverText.Get("向作者发送在线状态（观者适配临时版已停用）"), statistics,
+                SolverText.Get("观者适配临时版不向原作者发送在线状态、跑局统计或问题包。"));
         }
         else
         {

@@ -3,15 +3,15 @@
 > 本仓库的 `watcher/hotkernel` 分支 fork 自 Torch1230 的**战斗路线求解器（Combat Solver）**，是在原版求解器上加了观者的本地适配，不是原作者发布的版本。
 > 原版求解器：[GitHub](https://github.com/Torch1230/CombatSolver) · [创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3790899961)
 >
-> **这是观者临时版。** 本版的创意工坊：https://steamcommunity.com/sharedfiles/filedetails/?id=3850484262
+> **这是观者适配临时版。** 本版的创意工坊：https://steamcommunity.com/sharedfiles/filedetails/?id=3850484262
 >
-> - 本分支在战斗路线求解器 1.0.8 上加入了 Boninall 观者 mod（0.10.21）的支持，mod id 仍是 `CombatSolver`。
-> - 游戏里同一个 id 只能加载一份，所以**使用前请退订原版求解器**。在游戏的模组列表里关掉没有用：同 id、同来源的两份会一起被关掉。
+> - 本版支持 Boninall 的观者 mod 0.10.21。mod id 是 `CombatSolverWatcher`，和原版不同。
+> - **使用前请在游戏的模组列表里关掉原版求解器**，不用退订。两个都开时，后加载的那个会报错（两者的程序集同名，不能同时加载）。想换回原版时，关掉本版、打开原版。
 > - 原作者计划重新开放第三方接口。接口出来以后，观者支持会改成挂在原版求解器上的独立 mod，那时再换回原版。
 > - 临时版不向原作者发送在线状态、跑局统计或问题包。问题请到 [自动观者的 issue](https://github.com/bingyang1132/AutoWatcher/issues) 反馈，不要发给原作者。
 > - 不支持：画符（远古牌）和仅多人局的观者内容，遇到时整场拒绝并在界面上列出原因。观者 DLL 按哈希钉住，观者 mod 更新后需要等本版跟进。
 >
-> **A fork of [Combat Solver](https://github.com/Torch1230/CombatSolver) by Torch1230 with a local adaptation for the Watcher; not an official release.** It adds Watcher (0.10.21) support on top of Combat Solver 1.0.8 and keeps the `CombatSolver` id, so unsubscribe from the original solver first. It sends nothing to the original author; report problems at https://github.com/bingyang1132/AutoWatcher/issues.
+> **A fork of [Combat Solver](https://github.com/Torch1230/CombatSolver) by Torch1230 with a local adaptation for the Watcher; not an official release.** It adds Watcher (0.10.21) support on top of Combat Solver 1.0.8 under its own mod id `CombatSolverWatcher`; turn the original solver off in the in-game mod list before using it. It sends nothing to the original author; report problems at https://github.com/bingyang1132/AutoWatcher/issues.
 
 Combat Solver 是面向《杀戮尖塔 2》单人模式（标准 / 恐惧 / 极速）的战斗路线求解器。进入战斗后，它在主线程捕获稳定局面，在后台独立模拟手牌、牌堆、敌人意图、药水、遗物与跨回合效果，并给出推荐路线与预计整场战损。你可以仅参考建议、执行当前回合，或连续全自动接管；搜索绝不修改游戏 RNG 或后台操作真实战斗。
 

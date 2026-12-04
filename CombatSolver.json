@@ -1,8 +1,8 @@
 {
-  "id": "CombatSolver",
-  "name": "战斗路线求解器（观者临时版）",
-  "author": "Torch（观者临时版：bingyang1132）",
-  "description": "非官方临时版：在战斗路线求解器 1.0.8 上加入观者支持。使用前请退订原版求解器。",
+  "id": "CombatSolverWatcher",
+  "name": "战斗路线求解器（观者适配临时版）",
+  "author": "Torch（观者适配临时版：bingyang1132）",
+  "description": "fork 自 Torch1230 的战斗路线求解器 1.0.8，加了观者的本地适配，不是原作者发布的版本。使用前请在模组列表里关掉原版求解器。",
   "version": "1.0.8",
   "has_pck": false,
   "has_dll": true,

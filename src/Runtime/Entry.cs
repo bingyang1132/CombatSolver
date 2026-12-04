@@ -17,7 +17,9 @@ namespace CombatSolver;
 [ModInitializer(nameof(Initialize))]
 public static class Entry
 {
-    public const string ModId = "CombatSolver";
+    // Watcher fork：manifest id 改成 CombatSolverWatcher（游戏按 id 记开关，同 id 关原版会连本版一起关）。
+    // 程序集名仍是 CombatSolver：两个都开时后加载的那个会因同名程序集加载失败，不会两份一起打补丁。
+    public const string ModId = "CombatSolverWatcher";
 
     public static CombatSolverLog Logger { get; private set; } = null!;
     public static bool Enabled { get; private set; } = true;
@@ -69,7 +71,7 @@ public static class Entry
         CombatManager.Instance.CombatWon += SolverController.ConfirmWorldlineVictory;
         CombatManager.Instance.TurnStarted += OnTurnStarted;
 
-        var patcher = RitsuLibFramework.CreatePatcher(ModId, "combat-solver", "战斗路线求解器");
+        var patcher = RitsuLibFramework.CreatePatcher(ModId, "combat-solver", "战斗路线求解器（观者适配临时版）");
         patcher.RegisterPatch<PlayerTurnSetupPatch>();
         patcher.RegisterPatch<PlayerTurnAutoPrePlayPatch>();
         patcher.RegisterPatch<PlayerTurnSetupSceneExitPatch>();

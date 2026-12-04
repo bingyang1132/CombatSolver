@@ -279,7 +279,7 @@ internal sealed partial class SolverSettingsPanel
                 OS.ShellShowInFileManager(path);
                 if (WatcherForkPolicy.UpstreamReportingDisabled)
                     SetStatus(
-                        SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}。观者临时版不上传问题包，请发到 {WatcherForkPolicy.IssueUrl}"),
+                        SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}。观者适配临时版不上传问题包，请发到 {WatcherForkPolicy.IssueUrl}"),
                         SolverUiTokens.Palette.Warning);
                 else
                     SetStatus(SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}"), SolverUiTokens.Palette.Success);
