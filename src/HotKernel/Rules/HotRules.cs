@@ -64,6 +64,11 @@ internal sealed class HotRules
     public bool IsWeakEncounter { get; init; }
     public bool IsTheftEncounter { get; init; }
     public string CharacterEntry { get; init; } = string.Empty;
+    /// <summary>
+    /// Watcher fork：这一场要不要记「上一张打出的牌」（观者状态里那几个字段）。观者角色的局，或者规则表里有观者牌（别的角色拿到观者牌）时才记。
+    /// 原版局不记，观者那 64 B 一直是 0，打包和哈希就和上游完全一样。
+    /// </summary>
+    public bool TracksWatcherPlays { get; init; }
     public string EncounterEntry { get; init; } = string.Empty;
     public string[] EncounterSlots { get; init; } = [];
     public int InitialEncounterMonsterCount { get; init; }

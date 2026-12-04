@@ -174,6 +174,9 @@ internal static class HotKernelChecks
         VerifyBlightStrikeTotalDamageAndNesting();
         Console.WriteLine("[PASS] 11. AllForOne full-hand discard tail ordering (0 B alloc) & BlightStrike nested/block/buffer/multi-hit TotalDamage");
 
+        VerifyWatcherHashSkip();
+        Console.WriteLine("[PASS] 12. Watcher fork: two-span MixBytes == contiguous MixBytes; packed hash skips the all-zero Watcher 64 B (vanilla hash == upstream layout)");
+
         Console.WriteLine($"ALL --check-hot-layout CHECKS PASSED in {sw.ElapsedMilliseconds} ms");
         return 0;
     }
@@ -3288,5 +3291,38 @@ internal static class HotKernelChecks
     {
         if (!condition)
             throw new InvalidOperationException(message);
+    }
+
+    /// <summary>
+    /// Watcher fork：观者在定长区里插了 64 B。哈希跳过这一段（全 0 时），原版局的哈希值才和上游一样，
+    /// 搜索里按哈希排序 / 分桶的地方才会和上游走同一条路。这里核对拼接混合和「去掉观者段」的结果。
+    /// </summary>
+    private static void VerifyWatcherHashSkip()
+    {
+        Random rng = new(12345);
+        for (int trial = 0; trial < 400; trial++)
+        {
+            byte[] data = new byte[rng.Next(0, 300)];
+            rng.NextBytes(data);
+            int split = rng.Next(0, data.Length + 1);
+            HotHash128Accumulator whole = HotHash128Accumulator.Create(7);
+            whole.MixBytes(data);
+            HotHash128Accumulator parts = HotHash128Accumulator.Create(7);
+            parts.MixBytes(data.AsSpan(0, split), data.AsSpan(split));
+            Check(whole.Finish() == parts.Finish(), $"two-span MixBytes differs from contiguous (len={data.Length}, split={split}).");
+        }
+
+        // 一个「上游布局」的打包状态：定长区 1128 B + 尾部；我们的布局在 1128 处多 64 个 0。
+        int tail = 2000;
+        byte[] upstream = new byte[HotHash.WatcherOffset + tail];
+        rng.NextBytes(upstream);
+        byte[] ours = new byte[upstream.Length + HotHash.WatcherSize];
+        upstream.AsSpan(0, HotHash.WatcherOffset).CopyTo(ours);
+        upstream.AsSpan(HotHash.WatcherOffset).CopyTo(ours.AsSpan(HotHash.WatcherOffset + HotHash.WatcherSize));
+        HotHash128Accumulator up = HotHash128Accumulator.Create();
+        up.MixBytes(upstream);
+        Check(HotHash.ComputeHash(ours, null) == up.Finish(), "packed hash with all-zero Watcher bytes differs from the upstream-layout hash.");
+        ours[HotHash.WatcherOffset + 5] = 1;
+        Check(HotHash.ComputeHash(ours, null) != up.Finish(), "non-zero Watcher bytes were not mixed into the packed hash.");
     }
 }

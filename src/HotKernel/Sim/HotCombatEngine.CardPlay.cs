@@ -634,7 +634,7 @@ internal static partial class HotCombatEngine
                 s.Counters[(int)HotCounterSlot.PowerPlayStartsThisTurn]++;
             }
             // Watcher fork：记下「最近一次开始打出的牌」（原版 CardPlaysStarted 每次都记一条）。
-            HotWatcher.OnCardPlayStarted(ref s, playCardUid, cardDef.Type, playIndex, playCount);
+            HotWatcher.OnCardPlayStarted(ref s, rules, playCardUid, cardDef.Type, playIndex, playCount);
 
             if (cardDef.CardId == HotCustomCardId.BrightestFlame && curPlayIdx >= 0)
                 s.BrightestFlameMaxHpSpent += GetNamedVarInt(in s.Cards[curPlayIdx], cardDef, "MaxHp", 2);

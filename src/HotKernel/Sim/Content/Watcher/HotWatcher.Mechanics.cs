@@ -20,10 +20,14 @@ internal static partial class HotWatcher
     /// 每一次「开始打出」（含重放、自动打出）调一次，对应原版 <c>CardPlaysStarted</c> 记一条。
     /// 用来维护 <see cref="HotWatcherState.LastPlayedUid"/> 那几项（追击、腰带抽打、粉碎关节、圣洁要读）。
     /// </summary>
-    internal static void OnCardPlayStarted(ref CombatHotState s, ushort cardUid, CardType type, int playIndex, int playCount)
+    internal static void OnCardPlayStarted(ref CombatHotState s, HotRules rules, ushort cardUid, CardType type, int playIndex, int playCount)
     {
         t_playIndex = playIndex;
         t_playCount = playCount;
+        // 只在观者局、或者规则表里有观者牌时记（见 HotRules.TracksWatcherPlays）。原版局要让观者那 64 B 一直是 0：
+        // 不然打包时这张牌的 UID 会被当成「被引用」留下来、哈希也会变，搜索就和上游走不同的路（第五轮实测原版 soak 多 5–14 回合）。
+        if (!rules.TracksWatcherPlays)
+            return;
         ref HotWatcherState w = ref s.Watcher;
         if (w.LastPlayedType != 0 && (w.LastPlayedUid != cardUid || cardUid == 0))
             w.PrevDistinctType = w.LastPlayedType;

@@ -79,6 +79,78 @@ internal struct HotHash128Accumulator
                 remaining -= 32;
             }
 
+            _v0 = v0;
+            _v1 = v1;
+            _v2 = v2;
+            _v3 = v3;
+            MixTail(p, remaining);
+        }
+    }
+
+    /// <summary>
+    /// Watcher fork：把 <paramref name="a"/> 和 <paramref name="b"/> 当成一段连续的字节来混，结果和
+    /// <c>MixBytes(a ++ b)</c> 逐位相同。打包状态里插了观者那 64 B，哈希时要跳过它，好让原版局的哈希和上游完全一样。
+    /// </summary>
+    public unsafe void MixBytes(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        if (b.IsEmpty)
+        {
+            MixBytes(a);
+            return;
+        }
+        int full = a.Length & ~31;
+        int rest = a.Length - full;
+        if (rest == 0)
+        {
+            MixBytes(a);
+            MixBytes(b);
+            return;
+        }
+        // a 的整块照常混（_len 只加整块部分），剩下的 rest 字节和 b 的开头拼起来接着混。
+        MixBlocksOnly(a[..full]);
+        Span<byte> joint = stackalloc byte[32];
+        int take = Math.Min(32 - rest, b.Length);
+        a[full..].CopyTo(joint);
+        b[..take].CopyTo(joint[rest..]);
+        if (rest + take < 32)
+        {
+            MixBytes(joint[..(rest + take)]);
+            return;
+        }
+        MixBlocksOnly(joint);
+        MixBytes(b[take..]);
+    }
+
+    private unsafe void MixBlocksOnly(ReadOnlySpan<byte> data)
+    {
+        // data.Length 是 32 的整数倍
+        _len += (ulong)data.Length;
+        fixed (byte* pBase = data)
+        {
+            byte* p = pBase;
+            int remaining = data.Length;
+            ulong v0 = _v0, v1 = _v1, v2 = _v2, v3 = _v3;
+            while (remaining >= 32)
+            {
+                v0 = Round(v0, Unsafe.ReadUnaligned<ulong>(p));
+                v1 = Round(v1, Unsafe.ReadUnaligned<ulong>(p + 8));
+                v2 = Round(v2, Unsafe.ReadUnaligned<ulong>(p + 16));
+                v3 = Round(v3, Unsafe.ReadUnaligned<ulong>(p + 24));
+                p += 32;
+                remaining -= 32;
+            }
+            _v0 = v0;
+            _v1 = v1;
+            _v2 = v2;
+            _v3 = v3;
+        }
+    }
+
+    private unsafe void MixTail(byte* p, int remaining)
+    {
+        {
+            ulong v0 = _v0, v1 = _v1, v2 = _v2, v3 = _v3;
+
             if (remaining >= 8)
             {
                 v0 = Round(v0, Unsafe.ReadUnaligned<ulong>(p));
@@ -132,10 +204,35 @@ internal struct HotHash128Accumulator
 
 internal static class HotHash
 {
+    // Watcher fork：观者隐藏状态在定长区里的位置（CombatHotState.ValidateLayout 里有断言）。
+    internal const int WatcherOffset = 1128;
+    internal const int WatcherSize = 64;
+
+    /// <summary>
+    /// Watcher fork：哈希时跳过观者那 64 B，观者状态不全是 0 时再单独混进去。
+    /// 原版局这一块全是 0，于是哈希值和上游逐位相同——搜索里按哈希排序、分桶、去重的地方就和上游走一样的路。
+    /// 不这样的话，只是多了 64 个 0 字节，原版整场压测的回合数就会和上游不同（第五轮实测，见 .local/watcher-progress.md）。
+    /// </summary>
+    private static void MixPackedSkippingWatcher(ref HotHash128Accumulator acc, ReadOnlySpan<byte> packed)
+    {
+        if (packed.Length < WatcherOffset + WatcherSize)
+        {
+            acc.MixBytes(packed);
+            return;
+        }
+        ReadOnlySpan<byte> watcher = packed.Slice(WatcherOffset, WatcherSize);
+        acc.MixBytes(packed[..WatcherOffset], packed[(WatcherOffset + WatcherSize)..]);
+        if (watcher.IndexOfAnyExcept((byte)0) >= 0)
+        {
+            acc.MixUInt64(0x5741544348455221UL);
+            acc.MixBytes(watcher);
+        }
+    }
+
     public static HotHash128 ComputeHash(ReadOnlySpan<byte> packed, HotColdSidecar? cold)
     {
         HotHash128Accumulator acc = HotHash128Accumulator.Create();
-        acc.MixBytes(packed);
+        MixPackedSkippingWatcher(ref acc, packed);
         if (cold != null && !cold.IsEmpty)
         {
             acc.MixUInt64(0x5349444543415231UL);
@@ -182,7 +279,14 @@ internal static class HotHash
         acc.MixBytes(packed.Slice(0, OffsetNextCreatureId));
         acc.MixBytes(packed.Slice(OffsetRoundNumber, OffsetNextCardUid - OffsetRoundNumber));
         acc.MixBytes(packed.Slice(OffsetHistoryCourseUid, OffsetRng - OffsetHistoryCourseUid));
-        acc.MixBytes(packed.Slice(OffsetPotions, CombatHotState.FixedCoreSize - OffsetPotions));
+        // Watcher fork：观者那 64 B 不在这一段里，全 0 时不混（原版局哈希和上游相同），否则单独混进去。
+        acc.MixBytes(packed.Slice(OffsetPotions, WatcherOffset - OffsetPotions));
+        ReadOnlySpan<byte> watcherBytes = packed.Slice(WatcherOffset, WatcherSize);
+        if (watcherBytes.IndexOfAnyExcept((byte)0) >= 0)
+        {
+            acc.MixUInt64(0x5741544348455221UL);
+            acc.MixBytes(watcherBytes);
+        }
 
         ref byte baseRef = ref MemoryMarshal.GetReference(packed);
         int handCount = Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref baseRef, OffsetHandCount));

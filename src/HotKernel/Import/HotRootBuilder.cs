@@ -888,6 +888,9 @@ internal static partial class HotRootBuilder
             IsWeakEncounter = isWeak,
             IsTheftEncounter = isTheft,
             CharacterEntry = characterEntry,
+            // Watcher fork：见 HotRules.TracksWatcherPlays。
+            TracksWatcherPlays = string.Equals(characterEntry, WatcherAdmission.WatcherCharacterEntry, StringComparison.Ordinal)
+                || ctx.Cards.Exists(static c => c.Domain == HotCardDomain.Watcher),
             EncounterEntry = encounterEntry,
             EncounterSlots = encounterSlots,
             InitialEncounterMonsterCount = initialEncounterMonsterCount,
