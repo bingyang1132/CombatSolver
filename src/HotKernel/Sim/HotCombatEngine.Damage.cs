@@ -1949,7 +1949,7 @@ internal static partial class HotCombatEngine
         byte enemySlot = (byte)(targetSlot - 3);
         if (enemySlot >= s.EnemyCount)
             return;
-        // Watcher fork（上游 1.0.6 起的问题，1.0.8 还在，原版也会碰到）：群攻同时把百足虫几节都打到 0 血时，先死的那一节在 AfterDeath 里
+        // Watcher fork（上游 1.0.6 起的问题，1.0.8 还在，原版也会碰到）：群攻同时把残杀千足虫（DECIMILLIPEDE）几节都打到 0 血时，先死的那一节在 AfterDeath 里
         // （TriggerReattachAfterDeath → MarkAllReattachSegmentsPermanentlyDead）把其余几节标成 PermanentlyDead，
         // 可它们还没轮到 Kill，Alive 还在；上游这里一见 DeathPhase 不是 None 就返回，这几节就永远不死，战斗不结束。
         // 游戏里每一节都照常走完 Kill。所以「标了永久死亡、但还活着」的照样往下杀。
