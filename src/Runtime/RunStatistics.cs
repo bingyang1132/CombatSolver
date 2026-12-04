@@ -152,7 +152,7 @@ internal sealed partial class RunStatistics : Node
     }
     private void SetUploading(bool enabled)
     {
-        enabled &= !_recordingStopped;
+        enabled &= !_recordingStopped && !WatcherForkPolicy.UpstreamReportingDisabled;
         if (_uploadEnabled == enabled) return;
         _uploadEnabled = enabled;
         if (!enabled) lock (_transportGate) _uploadCancellation?.Cancel();

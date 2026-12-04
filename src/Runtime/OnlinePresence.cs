@@ -40,6 +40,8 @@ internal sealed partial class OnlinePresence : Node
     public static void Start(NGame host)
     {
         if (Entry.IsLiveAutoPilotMode || _instance != null || IsHeadless()) return;
+        // Watcher fork：不向原作者的服务器发在线状态，见 WatcherForkPolicy。
+        if (WatcherForkPolicy.UpstreamReportingDisabled) return;
         _instance = new OnlinePresence { Name = "CombatSolverOnlinePresence" };
         host.AddChild(_instance);
     }

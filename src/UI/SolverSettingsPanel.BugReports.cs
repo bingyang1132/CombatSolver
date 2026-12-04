@@ -277,7 +277,12 @@ internal sealed partial class SolverSettingsPanel
             PostUi(() =>
             {
                 OS.ShellShowInFileManager(path);
-                SetStatus(SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}"), SolverUiTokens.Palette.Success);
+                if (WatcherForkPolicy.UpstreamReportingDisabled)
+                    SetStatus(
+                        SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}。观者临时版不上传问题包，请发到 {WatcherForkPolicy.IssueUrl}"),
+                        SolverUiTokens.Palette.Warning);
+                else
+                    SetStatus(SolverText.Format($"已导出到桌面：{Path.GetFileName(path)}"), SolverUiTokens.Palette.Success);
             });
         }
         catch (Exception ex)
@@ -321,6 +326,12 @@ internal sealed partial class SolverSettingsPanel
 
     private void OpenUploadBugReportDialog()
     {
+        if (WatcherForkPolicy.UpstreamReportingDisabled)
+        {
+            // Watcher fork：不上传给原作者，改成导出到桌面，再请玩家去 fork 的 GitHub 反馈。
+            OnExportBugReportPressed();
+            return;
+        }
         _uploadProgress.Visible = false;
         BugReportUploadDialog dialog = new(SolverSettings.Current.ReporterContactQq ?? string.Empty);
         _uploadDialog = dialog;

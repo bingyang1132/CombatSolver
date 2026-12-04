@@ -1,8 +1,8 @@
 {
   "id": "CombatSolver",
-  "name": "战斗路线求解器",
-  "author": "Torch",
-  "description": "异步搜索单场战斗路线，支持三态药水策略、路线复用和连续全自动执行。",
+  "name": "战斗路线求解器（观者临时版）",
+  "author": "Torch（观者临时版：bingyang1132）",
+  "description": "非官方临时版：在战斗路线求解器 1.0.8 上加入观者支持。使用前请退订原版求解器。",
   "version": "1.0.8",
   "has_pck": false,
   "has_dll": true,
